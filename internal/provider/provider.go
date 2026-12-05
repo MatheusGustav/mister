@@ -31,6 +31,10 @@ type Image struct {
 	Label     string `json:"label,omitempty"`
 	MediaType string `json:"media_type"`
 	Data      []byte `json:"data"`
+	// Source names what the picture is of (an address and a screen size). A
+	// newer picture of the same source replaces this one in the conversation.
+	// The model does not see it.
+	Source string `json:"source,omitempty"`
 }
 
 // Block is one piece of a message. Text carries the text of a text block and
@@ -90,7 +94,7 @@ func (m Message) Size() int {
 	for _, b := range m.Blocks {
 		n += len(b.Text) + len(b.Input) + len(b.Raw) + len(b.ToolUseID) + len(b.ToolName)
 		for _, img := range b.Images {
-			n += len(img.Label) + len(img.Data)
+			n += len(img.Label) + len(img.Data) + len(img.Source)
 		}
 	}
 	return n

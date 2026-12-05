@@ -288,6 +288,9 @@ func TestReport(t *testing.T) {
 	if res.IsError || len(res.Images) != 3 || res.Images[0].Label != "a" || res.Images[2].Label != "c" {
 		t.Fatalf("as imagens deveriam vir todas, na ordem dos tamanhos: %+v", res)
 	}
+	if res.Images[0].Source != address+" desktop 1440x900" || res.Images[2].Source != address+" celular 390x844" {
+		t.Errorf("cada print deveria dizer de que página e tamanho é: %q, %q", res.Images[0].Source, res.Images[2].Source)
+	}
 	lines := strings.Split(res.Content, "\n")
 	if len(lines) != 4 {
 		t.Fatalf("quero fila, cabeçalho e uma linha por tamanho, veio:\n%s", res.Content)

@@ -170,17 +170,29 @@ func (a *Agent) prefix() string {
 // none). A tool call left without a result by a crash gets one saying so,
 // which keeps the conversation valid.
 func (a *Agent) Restore(history []provider.Message, stats *Stats) error {
-	var dangling []provider.Block
+	var (
+		dangling []provider.Block
+		trimmed  []provider.Message
+	)
 	a.locked(func() {
 		if stats != nil {
 			a.stats = *stats
 		}
 		a.history = append([]provider.Message(nil), history...)
+		// A history saved before the picture rules may hold too many.
+		if a.trimImagesLocked() {
+			trimmed = append([]provider.Message(nil), a.history...)
+		}
 		a.refreshSizeLocked()
 		if n := len(a.history); n > 0 && a.history[n-1].Role == provider.RoleAssistant {
 			dangling = a.history[n-1].ToolUses()
 		}
 	})
+	if trimmed != nil && a.journal != nil {
+		if err := a.journal.Reset(trimmed); err != nil {
+			return fmt.Errorf("agente %s: %w", a.set.ID, err)
+		}
+	}
 
 	if len(dangling) == 0 {
 		return nil
@@ -482,14 +494,26 @@ func (a *Agent) appendUser(blocks []provider.Block) error {
 }
 
 func (a *Agent) append(msg provider.Message) error {
+	var trimmed []provider.Message
 	a.locked(func() {
 		a.history = append(a.history, msg)
+		// New pictures may replace old ones or pass the limit.
+		if hasImages(msg) && a.trimImagesLocked() {
+			trimmed = append([]provider.Message(nil), a.history...)
+		}
 		a.refreshSizeLocked()
 	})
 	if a.journal == nil {
 		return nil
 	}
-	if err := a.journal.Append(msg); err != nil {
+	// When older messages changed, the history on disk is rewritten whole.
+	var err error
+	if trimmed != nil {
+		err = a.journal.Reset(trimmed)
+	} else {
+		err = a.journal.Append(msg)
+	}
+	if err != nil {
 		return fmt.Errorf("agente %s: %w", a.set.ID, err)
 	}
 	return nil

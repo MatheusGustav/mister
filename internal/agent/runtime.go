@@ -280,6 +280,10 @@ func (rt *Runtime) Resume(meta SessionMeta) error {
 			if err := a.Restore(h, tm.Stats); err != nil {
 				return err
 			}
+			// No thread is running after a restart: none needs its prints.
+			if err := a.DropImages(); err != nil {
+				return err
+			}
 			t.agent = a
 			rt.host.env.Workspace.AllowRead(tm.Root)
 		}
@@ -431,6 +435,10 @@ func (rt *Runtime) start(ctx context.Context, t *thread, header, input string) {
 		// catches the bookkeeping below, so it cannot take the others down.
 		defer safe.Recover("o thread "+id, nil)
 		report, err := t.agent.RunWith(runCtx, header, input)
+		// The round is over: its prints only take memory now.
+		if dropErr := t.agent.DropImages(); dropErr != nil && rt.opts.Hooks.OnNotice != nil {
+			rt.opts.Hooks.OnNotice(id, "não consegui gravar o histórico sem os prints: "+dropErr.Error())
+		}
 
 		var status string
 		rt.locked(func() {

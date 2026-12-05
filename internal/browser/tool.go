@@ -186,7 +186,11 @@ func report(address string, shots []Shot, waited time.Duration) tool.Result {
 			fmt.Fprintf(&b, ". A página tem %dpx de altura: o print vai só até %dpx", shot.PageHeight, sliceHeight*maxSlices)
 		}
 		b.WriteString("\n")
-		res.Images = append(res.Images, shot.Images...)
+		for _, img := range shot.Images {
+			// A newer print of this page at this size replaces this one.
+			img.Source = address + " " + shot.Size.String()
+			res.Images = append(res.Images, img)
+		}
 	}
 	res.Content = strings.TrimRight(b.String(), "\n")
 	return res
