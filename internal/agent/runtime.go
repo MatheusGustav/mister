@@ -431,14 +431,21 @@ func (rt *Runtime) start(ctx context.Context, t *thread, header, input string) {
 
 	rt.wg.Go(func() {
 		defer cancel()
+		// Runs even when the bookkeeping below breaks: the host is woken and
+		// the place this thread held goes to the next one in line.
+		defer func() {
+			select {
+			case rt.events <- struct{}{}:
+			default:
+			}
+			rt.pump()
+		}()
 		// RunWith already turns a panic of the turn into an error; this one
 		// catches the bookkeeping below, so it cannot take the others down.
 		defer safe.Recover("o thread "+id, nil)
 		report, err := t.agent.RunWith(runCtx, header, input)
 		// The round is over: its prints only take memory now.
-		if dropErr := t.agent.DropImages(); dropErr != nil && rt.opts.Hooks.OnNotice != nil {
-			rt.opts.Hooks.OnNotice(id, "não consegui gravar o histórico sem os prints: "+dropErr.Error())
-		}
+		dropErr := safe.Call("a limpeza dos prints do thread "+id, t.agent.DropImages)
 
 		var status string
 		rt.locked(func() {
@@ -458,18 +465,15 @@ func (rt *Runtime) start(ctx context.Context, t *thread, header, input string) {
 			status = t.meta.Status
 		})
 
+		if dropErr != nil && rt.opts.Hooks.OnNotice != nil {
+			rt.opts.Hooks.OnNotice(id, "não consegui gravar o histórico sem os prints: "+dropErr.Error())
+		}
 		if err := rt.saveMeta(); err != nil && rt.opts.Hooks.OnNotice != nil {
 			rt.opts.Hooks.OnNotice(id, "não consegui gravar a sessão: "+err.Error())
 		}
 		if rt.opts.Hooks.OnNotice != nil {
 			rt.opts.Hooks.OnNotice(id, "thread "+status)
 		}
-		select {
-		case rt.events <- struct{}{}:
-		default:
-		}
-		// The place this thread held is free: the next one in line may start.
-		rt.pump()
 	})
 }
 

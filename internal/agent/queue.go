@@ -32,20 +32,28 @@ const (
 
 // queueFull reports whether the line has no room for one more thread.
 func (rt *Runtime) queueFull() (full bool, size int) {
-	rt.locked(func() {
-		size = len(rt.queue)
-		full = size >= maxQueuedFactor*rt.opts.Config.MaxThreads
-	})
+	rt.locked(func() { full, size = rt.queueFullLocked() })
 	return full, size
 }
 
+func (rt *Runtime) queueFullLocked() (full bool, size int) {
+	size = len(rt.queue)
+	return size >= maxQueuedFactor*rt.opts.Config.MaxThreads, size
+}
+
 // enqueue puts a thread in line to run input. What an earlier entry left
-// unstarted (a session closed with the thread in line) goes before it.
+// unstarted (a session closed with the thread in line) goes before it. The
+// room is checked under the same lock that adds, so two calls at once cannot
+// both take the last place.
 func (rt *Runtime) enqueue(ctx context.Context, t *thread, input string) error {
-	if full, size := rt.queueFull(); full {
-		return fmt.Errorf("a fila já tem %d threads esperando, que é o máximo (o dobro de max_threads)", size)
-	}
+	var (
+		full bool
+		size int
+	)
 	rt.locked(func() {
+		if full, size = rt.queueFullLocked(); full {
+			return
+		}
 		if t.meta.Pending != "" {
 			input = t.meta.Pending + "\n\n" + input
 		}
@@ -57,6 +65,9 @@ func (rt *Runtime) enqueue(ctx context.Context, t *thread, input string) error {
 		t.queuedCtx = context.WithoutCancel(ctx)
 		rt.queue = append(rt.queue, t.meta.ID)
 	})
+	if full {
+		return fmt.Errorf("a fila já tem %d threads esperando, que é o máximo (o dobro de max_threads)", size)
+	}
 	return nil
 }
 

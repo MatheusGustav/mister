@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -164,5 +165,83 @@ func TestRuntime_ThreadNeedFollowsThePastThreads(t *testing.T) {
 	})
 	if got, want := s.rt.threadNeed(), uint64((40<<20+1<<20)/2*threadNeedFactor); got != want {
 		t.Errorf("previsão = %d, quero a média dos picos vezes %d: %d", got, threadNeedFactor, want)
+	}
+}
+
+func TestRuntime_EnqueueAtOnceRespectsTheLimit(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig()
+	cfg.MaxThreads = 1
+	s := newSession(t, cfg,
+		func(int, provider.Request) (*provider.Response, error) { return say("ok"), nil },
+		func(int, provider.Request) (*provider.Response, error) { return say("ok"), nil })
+
+	const callers = 200
+	limit := maxQueuedFactor * cfg.MaxThreads
+	var (
+		wg       sync.WaitGroup
+		accepted atomic.Int32
+	)
+	start := make(chan struct{})
+	for i := range callers {
+		th := &thread{meta: AgentMeta{ID: fmt.Sprint(i)}}
+		wg.Go(func() {
+			<-start
+			if s.rt.enqueue(context.Background(), th, "x") == nil {
+				accepted.Add(1)
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	if got := accepted.Load(); int(got) != limit {
+		t.Errorf("%d entraram na fila; o máximo é %d", got, limit)
+	}
+	if _, size := s.rt.queueFull(); size != limit {
+		t.Errorf("a fila ficou com %d; o máximo é %d", size, limit)
+	}
+}
+
+func TestRuntime_BrokenBookkeepingFreesThePlace(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig()
+	cfg.MaxThreads = 1
+	release := make(chan struct{})
+	var (
+		mu   sync.Mutex
+		seen []string
+	)
+	s := newSession(t, cfg,
+		lineHost(use(
+			toolUse{id: "a", name: "delegar", input: map[string]any{"nome": "primeiro", "tarefa": "x"}},
+			toolUse{id: "b", name: "delegar", input: map[string]any{"nome": "segundo", "tarefa": "y"}},
+		), &seen, &mu,
+			func(all string) bool {
+				return strings.Contains(all, "=== thread primeiro") && strings.Contains(all, "=== thread segundo")
+			},
+			func(n int) {
+				if n == 1 {
+					close(release)
+				}
+			}),
+		func(int, provider.Request) (*provider.Response, error) {
+			<-release
+			return say("feito"), nil
+		})
+	s.rt.opts.Hooks.OnNotice = func(id, msg string) {
+		if id == "primeiro" && strings.HasPrefix(msg, "thread ") {
+			panic("aviso quebrado")
+		}
+	}
+
+	if _, err := s.rt.Send(context.Background(), "vai"); err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Join(seen, "\n")
+	if !strings.Contains(all, "=== thread primeiro (terminou)") {
+		t.Errorf("o primeiro devia constar como terminado:\n%s", all)
+	}
+	if !strings.Contains(all, "=== thread segundo (terminou)") {
+		t.Errorf("o segundo não rodou depois que o registro do primeiro quebrou:\n%s", all)
 	}
 }
