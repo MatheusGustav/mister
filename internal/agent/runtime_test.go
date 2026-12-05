@@ -342,7 +342,7 @@ func TestRuntime_DelegateValidation(t *testing.T) {
 	if _, err := s.rt.Send(context.Background(), "vai"); err != nil {
 		t.Fatal(err)
 	}
-	wants := []string{"limite desta máquina", "já existe um thread", "inválido", "veio vazia", "não existe", "esforço \"turbo\" inválido", "ainda está rodando", "não existe thread"}
+	wants := []string{"na fila (esperando vaga: 1 de 1", "já existe um thread", "inválido", "veio vazia", "não existe", "esforço \"turbo\" inválido", "ainda está rodando", "não existe thread"}
 	if len(results) != len(wants) {
 		t.Fatalf("quero %d resultados, veio %d: %v", len(wants), len(results), results)
 	}
@@ -351,7 +351,7 @@ func TestRuntime_DelegateValidation(t *testing.T) {
 			t.Errorf("chamada %d: quero %q em %q", i+1, want, results[i])
 		}
 	}
-	if _, err := os.Stat(s.project + "-wt-segundo"); !os.IsNotExist(err) {
+	if _, err := os.Stat(s.project + "-wt-vazio"); !os.IsNotExist(err) {
 		t.Error("uma delegação recusada não deveria deixar worktree")
 	}
 }
@@ -958,8 +958,8 @@ func TestRuntime_WaitingThread(t *testing.T) {
 	if strings.Contains(results[3], "qual o prazo?") || !strings.Contains(results[3], "Parado esperando a sua resposta (continuar_thread): duvida") {
 		t.Errorf("a segunda espera deveria voltar na hora, sem repetir a pergunta e lembrando quem espera:\n%s", results[3])
 	}
-	if !strings.Contains(results[4], "limite desta máquina") {
-		t.Errorf("o thread que espera resposta guarda o seu lugar no limite:\n%s", results[4])
+	if !strings.Contains(results[4], "na fila (esperando vaga: 1 de 1") {
+		t.Errorf("o thread que espera resposta guarda o seu lugar no limite, e o novo espera na fila:\n%s", results[4])
 	}
 	if !strings.Contains(results[5], `o agente "host" não tem a ferramenta "perguntar_host"`) {
 		t.Errorf("o host não pergunta a si mesmo:\n%s", results[5])
@@ -1014,6 +1014,14 @@ func TestRuntime_WaitingThread(t *testing.T) {
 	if resumed.Status != StatusInterrupted || resumed.Reported || resumed.Question != "" ||
 		!strings.Contains(resumed.Report, "esperava a resposta desta pergunta: qual o prazo?") {
 		t.Errorf("o thread que esperava deveria voltar interrompido, com a pergunta no relatório: %+v", resumed)
+	}
+	// The one left in line does not start on its own, and keeps its task.
+	rt.mu.Lock()
+	inLine := rt.threads["outro"].meta
+	queued := len(rt.queue)
+	rt.mu.Unlock()
+	if inLine.Status != StatusInterrupted || inLine.Pending != "outra tarefa" || !strings.Contains(inLine.Report, "na fila") || queued != 0 {
+		t.Errorf("o thread na fila deveria voltar parado, com a tarefa guardada: %+v (fila %d)", inLine, queued)
 	}
 }
 

@@ -18,7 +18,7 @@ func TestHome_Load(t *testing.T) {
 		{
 			name: "sem arquivo vale o padrão",
 			check: func(t *testing.T, cfg Config) {
-				if cfg.MaxThreads != 3 || cfg.HeavyLimit != 1 || cfg.WebSearch != "auto" || cfg.Model("opus") != "claude-opus-5-5" {
+				if cfg.MaxThreads != 10 || cfg.MemoryLimitMB != 0 || cfg.FreeRAMMinPct != 10 || cfg.HeavyLimit != 1 || cfg.WebSearch != "auto" || cfg.Model("opus") != "claude-opus-5-5" {
 					t.Errorf("padrão inesperado: %+v", cfg)
 				}
 				if cfg.BrowserTabs != 3 || cfg.BrowserIdleMinutes != 5 || cfg.BrowserLoadSeconds != 30 {
@@ -51,6 +51,8 @@ func TestHome_Load(t *testing.T) {
 		}},
 		{name: "json inválido", file: `{`, wantErr: "JSON válido"},
 		{name: "limite zero", file: `{"limite_pesado": 0}`, wantErr: "limite_pesado"},
+		{name: "teto de memória negativo", file: `{"limite_memoria_mb": -1}`, wantErr: "limite_memoria_mb"},
+		{name: "RAM livre demais", file: `{"ram_livre_minima_pct": 95}`, wantErr: "ram_livre_minima_pct"},
 		{name: "pesquisa inválida", file: `{"pesquisa_web": "google"}`, wantErr: "pesquisa_web"},
 		{name: "navegador ajustado", file: `{"navegador_abas": 1, "navegador_ocioso_minutos": 2, "navegador_carregamento_segundos": 60}`, check: func(t *testing.T, cfg Config) {
 			if cfg.BrowserTabs != 1 || cfg.BrowserIdleMinutes != 2 || cfg.BrowserLoadSeconds != 60 {

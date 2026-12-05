@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/MatheusGustav/mister/internal/memory"
+	"github.com/MatheusGustav/mister/internal/safe"
 )
 
 // Sources pins what the managed server downloads: exact files, by checksum.
@@ -227,7 +228,10 @@ func (l *Local) release() {
 	if l.idle != nil {
 		l.idle.Stop()
 	}
-	l.idle = time.AfterFunc(l.IdleTimeout, l.stopIfIdle)
+	l.idle = time.AfterFunc(l.IdleTimeout, func() {
+		defer safe.Recover("o desligamento do embedding ocioso", nil)
+		l.stopIfIdle()
+	})
 }
 
 func (l *Local) stopIfIdle() {

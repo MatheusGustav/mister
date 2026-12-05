@@ -23,7 +23,9 @@ import (
 	"github.com/MatheusGustav/mister/internal/config"
 	"github.com/MatheusGustav/mister/internal/embed"
 	"github.com/MatheusGustav/mister/internal/memory"
+	"github.com/MatheusGustav/mister/internal/ram"
 	"github.com/MatheusGustav/mister/internal/role"
+	"github.com/MatheusGustav/mister/internal/safe"
 	"github.com/MatheusGustav/mister/internal/tool"
 	"github.com/MatheusGustav/mister/internal/web"
 )
@@ -138,10 +140,13 @@ func runChat(cmd *cobra.Command, deps Deps, opts chatOptions) error {
 	if err := home.Ensure(); err != nil {
 		return err
 	}
+	safe.SetLog(home.PanicLog())
 	cfg, err := home.Load()
 	if err != nil {
 		return err
 	}
+	machine, machineErr := ram.ReadSystem()
+	memLimit := ram.Apply(ram.Limit(cfg.MemoryLimitMB, machine, machineErr))
 	project, err := os.Getwd()
 	if err != nil {
 		return fmt.Errorf("descobrindo a pasta atual: %w", err)
@@ -203,27 +208,30 @@ func runChat(cmd *cobra.Command, deps Deps, opts chatOptions) error {
 	// Sessions closed since the last run are indexed in the background, so the
 	// first message does not wait for it.
 	var indexing sync.WaitGroup
-	indexing.Go(func() { _ = past.Sync(ctx) })
+	indexing.Go(func() {
+		_ = safe.Call("a indexação das sessões", func() error { return past.Sync(ctx) })
+	})
 	defer func() {
 		cancel()
 		indexing.Wait()
 	}()
 
 	rt, err := agent.NewRuntime(ctx, agent.Options{
-		Config:       cfg,
-		Provider:     prov,
-		Registry:     registry,
-		Authorize:    tool.AllowAll,
-		Roles:        roles,
-		Store:        store,
-		SessionID:    sessionID,
-		HeavyDir:     home.HeavyDir(),
-		Project:      project,
-		OwnerRules:   ownerRules,
-		ProjectRules: projectRules,
-		Recall:       recallFrom(mem, past),
-		HostRole:     opts.role,
-		HostModel:    opts.model,
+		Config:        cfg,
+		Provider:      prov,
+		Registry:      registry,
+		Authorize:     tool.AllowAll,
+		Roles:         roles,
+		Store:         store,
+		SessionID:     sessionID,
+		HeavyDir:      home.HeavyDir(),
+		Project:       project,
+		OwnerRules:    ownerRules,
+		ProjectRules:  projectRules,
+		Recall:        recallFrom(mem, past),
+		RoomForThread: ram.NewGuard(memLimit, cfg.FreeRAMMinPct).Check,
+		HostRole:      opts.role,
+		HostModel:     opts.model,
 		Hooks: agent.Hooks{
 			OnText: func(id, delta string) {
 				if id == agent.HostID {
@@ -360,10 +368,13 @@ func chatLoop(ctx context.Context, cancel context.CancelFunc, in input, out *pri
 		stop()
 		out.endLine()
 
+		var broke *safe.Panic
 		switch {
 		case err == nil:
 		case errors.Is(err, context.Canceled):
 			out.status("(interrompido)")
+		case errors.As(err, &broke):
+			out.status("erro: %v\nA sessão continua. Detalhes em %s", err, safe.LogPath())
 		default:
 			out.status("erro: %v", err)
 		}

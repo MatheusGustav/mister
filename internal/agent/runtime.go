@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/MatheusGustav/mister/internal/config"
 	"github.com/MatheusGustav/mister/internal/provider"
 	"github.com/MatheusGustav/mister/internal/role"
+	"github.com/MatheusGustav/mister/internal/safe"
 	"github.com/MatheusGustav/mister/internal/tool"
 )
 
@@ -42,6 +45,10 @@ type Options struct {
 	ProjectRules string
 	Hooks        Hooks
 	Recall       RecallFunc
+	// RoomForThread, when set, is asked before a thread starts with about how
+	// many bytes it will take: an error says why there is no memory for it
+	// now, and the thread waits in line.
+	RoomForThread func(need uint64) error
 	// HostRole and HostModel override the defaults ("host" and the role's model).
 	HostRole  string
 	HostModel string
@@ -60,12 +67,22 @@ type Runtime struct {
 	events chan struct{}
 	wg     sync.WaitGroup
 
+	// pumpMu makes one pump at a time, so the free places it counts are still
+	// free when it starts a thread. Taken before mu, never after.
+	pumpMu     sync.Mutex
+	retryEvery time.Duration
+
 	mu       sync.Mutex
 	hostMeta AgentMeta
 	created  time.Time
 	started  bool
 	threads  map[string]*thread
 	order    []string
+	// queue holds, in order, the names of the threads waiting to start.
+	queue    []string
+	closed   bool
+	retrying bool
+	retry    *time.Timer
 }
 
 type thread struct {
@@ -79,6 +96,8 @@ type thread struct {
 	noticed  bool
 	since    time.Time
 	finished time.Time
+	// queuedCtx carries the values of the call that put the thread in line.
+	queuedCtx context.Context
 }
 
 type storeJournal struct {
@@ -107,7 +126,9 @@ func NewRuntime(ctx context.Context, opts Options) (*Runtime, error) {
 		heavy:   tool.NewSharedHeavyQueue(opts.Config.HeavyLimit, opts.HeavyDir),
 		events:  make(chan struct{}, 1),
 		threads: make(map[string]*thread),
-		created: opts.Now(),
+		// The line waits for memory in steps of retryEvery.
+		retryEvery: retryEvery,
+		created:    opts.Now(),
 	}
 	if err := opts.Registry.Register(rt.delegationTools()...); err != nil {
 		return nil, fmt.Errorf("registrando as ferramentas de delegação: %w", err)
@@ -183,10 +204,11 @@ func (rt *Runtime) Host() *Agent { return rt.host }
 
 // Send hands a message of the user to the host and returns its answer.
 func (rt *Runtime) Send(ctx context.Context, input string) (string, error) {
-	rt.mu.Lock()
-	first := !rt.started
-	rt.started = true
-	rt.mu.Unlock()
+	var first bool
+	rt.locked(func() {
+		first = !rt.started
+		rt.started = true
+	})
 	header := ""
 	if first {
 		header = rt.host.set.Preamble
@@ -213,10 +235,10 @@ func (rt *Runtime) Resume(meta SessionMeta) error {
 	if err := rt.host.Restore(history, meta.Host.Stats); err != nil {
 		return err
 	}
-	rt.mu.Lock()
-	rt.created = meta.Created
-	rt.started = len(history) > 0
-	rt.mu.Unlock()
+	rt.locked(func() {
+		rt.created = meta.Created
+		rt.started = len(history) > 0
+	})
 
 	for _, tm := range meta.Threads {
 		switch tm.Status {
@@ -230,6 +252,13 @@ func (rt *Runtime) Resume(meta SessionMeta) error {
 				"\nUse continuar_thread para responder e retomar."
 			tm.Reported = false
 			tm.Question, tm.Asked = "", false
+		case StatusQueued:
+			// Not started again on its own: resuming a session to read it
+			// must not spend on threads.
+			tm.Status = StatusInterrupted
+			tm.Report = "o programa foi encerrado com este thread na fila, antes de ele começar. " +
+				"Use continuar_thread para pô-lo na fila de novo: o que ele ia fazer está guardado e vai antes da sua mensagem."
+			tm.Reported = false
 		}
 		r, ok := rt.opts.Roles[tm.Role]
 		if !ok {
@@ -255,10 +284,10 @@ func (rt *Runtime) Resume(meta SessionMeta) error {
 			rt.host.env.Workspace.AllowRead(tm.Root)
 		}
 		t.meta = tm
-		rt.mu.Lock()
-		rt.threads[tm.ID] = t
-		rt.order = append(rt.order, tm.ID)
-		rt.mu.Unlock()
+		rt.locked(func() {
+			rt.threads[tm.ID] = t
+			rt.order = append(rt.order, tm.ID)
+		})
 	}
 	return rt.saveMeta()
 }
@@ -295,14 +324,23 @@ func (rt *Runtime) forget(id string, history []provider.Message) ([]provider.Mes
 }
 
 // Close stops every running thread and waits for their goroutines to end.
+// Threads in line stay there, in the session file.
 func (rt *Runtime) Close() error {
-	rt.mu.Lock()
-	for _, t := range rt.threads {
-		if t.cancel != nil {
-			t.cancel()
+	// With pumpMu, no pump is halfway through starting a thread this loop
+	// would miss.
+	rt.pumpMu.Lock()
+	rt.locked(func() {
+		rt.closed = true
+		if rt.retry != nil {
+			rt.retry.Stop()
 		}
-	}
-	rt.mu.Unlock()
+		for _, t := range rt.threads {
+			if t.cancel != nil {
+				t.cancel()
+			}
+		}
+	})
+	rt.pumpMu.Unlock()
 	rt.wg.Wait()
 	return rt.saveMeta()
 }
@@ -311,20 +349,27 @@ func (rt *Runtime) saveMeta() error {
 	if rt.opts.Store == nil {
 		return nil
 	}
-	rt.mu.Lock()
-	// Nothing is saved before the first message: a session opened and closed
-	// without a word must not be the one --continue picks.
-	if !rt.started {
-		rt.mu.Unlock()
+	var (
+		started bool
+		meta    SessionMeta
+		agents  []*Agent
+	)
+	rt.locked(func() {
+		// Nothing is saved before the first message: a session opened and
+		// closed without a word must not be the one --continue picks.
+		if started = rt.started; !started {
+			return
+		}
+		meta = SessionMeta{ID: rt.opts.SessionID, Project: rt.opts.Project, Created: rt.created, Host: rt.hostMeta}
+		agents = []*Agent{rt.host}
+		for _, id := range rt.order {
+			meta.Threads = append(meta.Threads, rt.threads[id].meta)
+			agents = append(agents, rt.threads[id].agent)
+		}
+	})
+	if !started {
 		return nil
 	}
-	meta := SessionMeta{ID: rt.opts.SessionID, Project: rt.opts.Project, Created: rt.created, Host: rt.hostMeta}
-	agents := []*Agent{rt.host}
-	for _, id := range rt.order {
-		meta.Threads = append(meta.Threads, rt.threads[id].meta)
-		agents = append(agents, rt.threads[id].agent)
-	}
-	rt.mu.Unlock()
 
 	// A thread whose worktree is gone has no agent: it keeps what was saved.
 	hostStats := agents[0].Stats()
@@ -347,7 +392,7 @@ func (rt *Runtime) hostNotices() []string {
 	for _, id := range rt.order {
 		t := rt.threads[id]
 		switch {
-		case t.noticed, t.meta.Status == StatusRunning:
+		case t.noticed, t.meta.Status == StatusRunning, t.meta.Status == StatusQueued:
 		case t.meta.Status == StatusWaiting:
 			if !t.meta.Asked {
 				t.noticed = true
@@ -368,36 +413,42 @@ func (rt *Runtime) hostNotices() []string {
 func (rt *Runtime) start(ctx context.Context, t *thread, header, input string) {
 	// The thread outlives the tool call that launched it; Close cancels it.
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	rt.mu.Lock()
-	t.cancel = cancel
-	t.meta.Status = StatusRunning
-	t.meta.Report = ""
-	t.meta.Reported = false
-	t.noticed = false
-	t.since = rt.opts.Now()
-	id := t.meta.ID
-	rt.mu.Unlock()
+	var id string
+	rt.locked(func() {
+		t.cancel = cancel
+		t.meta.Status = StatusRunning
+		t.meta.Report = ""
+		t.meta.Pending = ""
+		t.meta.Reported = false
+		t.noticed = false
+		t.since = rt.opts.Now()
+		id = t.meta.ID
+	})
 
 	rt.wg.Go(func() {
 		defer cancel()
+		// RunWith already turns a panic of the turn into an error; this one
+		// catches the bookkeeping below, so it cannot take the others down.
+		defer safe.Recover("o thread "+id, nil)
 		report, err := t.agent.RunWith(runCtx, header, input)
 
-		rt.mu.Lock()
-		t.finished = rt.opts.Now()
-		switch {
-		case err == nil:
-			t.meta.Status, t.meta.Report = StatusDone, report
-		case errors.Is(err, context.Canceled) && t.meta.Question != "":
-			t.meta.Status = StatusInterrupted
-			t.meta.Report = "o thread foi interrompido enquanto esperava a resposta desta pergunta: " + t.meta.Question
-		case errors.Is(err, context.Canceled):
-			t.meta.Status, t.meta.Report = StatusInterrupted, "o thread foi interrompido antes de terminar."
-		default:
-			t.meta.Status, t.meta.Report = StatusFailed, "o thread falhou: "+err.Error()
-		}
-		t.meta.Question, t.meta.Asked, t.answer = "", false, nil
-		status := t.meta.Status
-		rt.mu.Unlock()
+		var status string
+		rt.locked(func() {
+			t.finished = rt.opts.Now()
+			switch {
+			case err == nil:
+				t.meta.Status, t.meta.Report = StatusDone, report
+			case errors.Is(err, context.Canceled) && t.meta.Question != "":
+				t.meta.Status = StatusInterrupted
+				t.meta.Report = "o thread foi interrompido enquanto esperava a resposta desta pergunta: " + t.meta.Question
+			case errors.Is(err, context.Canceled):
+				t.meta.Status, t.meta.Report = StatusInterrupted, "o thread foi interrompido antes de terminar."
+			default:
+				t.meta.Status, t.meta.Report = StatusFailed, "o thread falhou: "+err.Error()
+			}
+			t.meta.Question, t.meta.Asked, t.answer = "", false, nil
+			status = t.meta.Status
+		})
 
 		if err := rt.saveMeta(); err != nil && rt.opts.Hooks.OnNotice != nil {
 			rt.opts.Hooks.OnNotice(id, "não consegui gravar a sessão: "+err.Error())
@@ -409,7 +460,18 @@ func (rt *Runtime) start(ctx context.Context, t *thread, header, input string) {
 		case rt.events <- struct{}{}:
 		default:
 		}
+		// The place this thread held is free: the next one in line may start.
+		rt.pump()
 	})
+}
+
+// locked runs fn with rt.mu held. The unlock is deferred, so a panic in fn
+// still frees the lock: one agent that breaks cannot freeze the runtime that
+// every other agent goes through.
+func (rt *Runtime) locked(fn func()) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	fn()
 }
 
 // activeLocked counts the threads that hold a place in the limit: the ones
@@ -428,16 +490,19 @@ func (rt *Runtime) activeLocked() int {
 // answer. The thread keeps its place and its conversation while it waits.
 func (rt *Runtime) ask(ctx context.Context, id, question string) (string, error) {
 	answer := make(chan string, 1)
-	rt.mu.Lock()
-	t, ok := rt.threads[id]
+	var ok bool
+	rt.locked(func() {
+		var t *thread
+		if t, ok = rt.threads[id]; !ok {
+			return
+		}
+		t.answer = answer
+		t.meta.Status, t.meta.Question, t.meta.Asked = StatusWaiting, question, false
+		t.noticed = false
+	})
 	if !ok {
-		rt.mu.Unlock()
 		return "", fmt.Errorf("não existe thread %q nesta sessão", id)
 	}
-	t.answer = answer
-	t.meta.Status, t.meta.Question, t.meta.Asked = StatusWaiting, question, false
-	t.noticed = false
-	rt.mu.Unlock()
 
 	if err := rt.saveMeta(); err != nil && rt.opts.Hooks.OnNotice != nil {
 		rt.opts.Hooks.OnNotice(id, "não consegui gravar a sessão: "+err.Error())
@@ -509,33 +574,36 @@ func (rt *Runtime) Report() string {
 			s.InputTokens, s.OutputTokens, s.CacheReadTokens, s.CacheWriteTokens)
 	}
 
-	rt.mu.Lock()
-	now := rt.opts.Now()
 	type row struct {
 		meta  AgentMeta
 		agent *Agent
 		extra string
 	}
-	rows := []row{{meta: rt.hostMeta, agent: rt.host}}
-	for _, id := range rt.order {
-		t := rt.threads[id]
-		extra := ""
-		switch {
-		case t.meta.Status == StatusRunning:
-			extra = fmt.Sprintf(" há %s, em %s", now.Sub(t.since).Round(time.Second), t.meta.Root)
-		case t.meta.Status == StatusWaiting:
-			extra = fmt.Sprintf(", em %s. Pergunta: %s", t.meta.Root, t.meta.Question)
-		case !t.finished.IsZero():
-			extra = fmt.Sprintf(" em %s, pasta %s", t.finished.Sub(t.since).Round(time.Second), t.meta.Root)
-		default:
-			extra = ", pasta " + t.meta.Root
+	var rows []row
+	rt.locked(func() {
+		now := rt.opts.Now()
+		rows = []row{{meta: rt.hostMeta, agent: rt.host}}
+		for _, id := range rt.order {
+			t := rt.threads[id]
+			extra := ""
+			switch {
+			case t.meta.Status == StatusRunning:
+				extra = fmt.Sprintf(" há %s, em %s", now.Sub(t.since).Round(time.Second), t.meta.Root)
+			case t.meta.Status == StatusWaiting:
+				extra = fmt.Sprintf(", em %s. Pergunta: %s", t.meta.Root, t.meta.Question)
+			case t.meta.Status == StatusQueued:
+				extra = fmt.Sprintf(" (%s), pasta %s", t.meta.Report, t.meta.Root)
+			case !t.finished.IsZero():
+				extra = fmt.Sprintf(" em %s, pasta %s", t.finished.Sub(t.since).Round(time.Second), t.meta.Root)
+			default:
+				extra = ", pasta " + t.meta.Root
+			}
+			if t.meta.Status != StatusRunning && t.meta.Status != StatusWaiting && t.meta.Status != StatusQueued && !t.meta.Reported {
+				extra += " (relatório ainda não lido)"
+			}
+			rows = append(rows, row{meta: t.meta, agent: t.agent, extra: extra})
 		}
-		if t.meta.Status != StatusRunning && t.meta.Status != StatusWaiting && !t.meta.Reported {
-			extra += " (relatório ainda não lido)"
-		}
-		rows = append(rows, row{meta: t.meta, agent: t.agent, extra: extra})
-	}
-	rt.mu.Unlock()
+	})
 
 	for _, r := range rows {
 		line(r.meta, r.agent, r.extra)
@@ -544,6 +612,13 @@ func (rt *Runtime) Report() string {
 	runtime.ReadMemStats(&mem)
 	fmt.Fprintf(&b, "processo: heap em uso %s, reservado do sistema %s, %d goroutines\n",
 		formatBytes(int64(mem.HeapInuse)), formatBytes(int64(mem.Sys)), runtime.NumGoroutine())
+	if limit := debug.SetMemoryLimit(-1); limit < math.MaxInt64 {
+		fmt.Fprintf(&b, "teto de memória: %s\n", formatBytes(limit))
+	}
+	var queued int
+	rt.locked(func() { queued = len(rt.queue) })
+	fmt.Fprintf(&b, "fila de threads: %d esperando; um thread novo deve ocupar cerca de %s\n",
+		queued, formatBytes(int64(rt.threadNeed())))
 	fmt.Fprintf(&b, "fila de comandos pesados: %d rodando, %d esperando (limite %d)\n",
 		rt.heavy.Running(), rt.heavy.Waiting(), rt.heavy.Limit())
 	return b.String()

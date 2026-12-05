@@ -59,12 +59,12 @@ func (a *Agent) compact(ctx context.Context, resume bool) error {
 
 	// The notes left with the history: they may be delivered again.
 	a.delivered = nil
-	a.mu.Lock()
-	a.history = compacted
-	a.stats.Compactions++
-	a.stats.ContextTokens = 0
-	a.refreshSizeLocked()
-	a.mu.Unlock()
+	a.locked(func() {
+		a.history = compacted
+		a.stats.Compactions++
+		a.stats.ContextTokens = 0
+		a.refreshSizeLocked()
+	})
 
 	if a.journal != nil {
 		if err := a.journal.Reset(compacted); err != nil {

@@ -16,6 +16,7 @@ import (
 
 	"github.com/MatheusGustav/mister/internal/embed"
 	"github.com/MatheusGustav/mister/internal/provider"
+	"github.com/MatheusGustav/mister/internal/safe"
 	"github.com/MatheusGustav/mister/internal/tool"
 )
 
@@ -165,7 +166,10 @@ func (m *Manager) attempt(ctx context.Context, req Request) ([]Shot, context.Con
 	// closeTab closes the tab and waits for it, so the slot is only handed on
 	// when the tab is gone.
 	defer closeTab()
-	stop := context.AfterFunc(ctx, closeTab)
+	stop := context.AfterFunc(ctx, func() {
+		defer safe.Recover("o fechamento da aba", nil)
+		closeTab()
+	})
 	defer stop()
 
 	// chromedp ties a tab to the context of its first action, so the tab is
@@ -204,7 +208,7 @@ func lost(browserCtx context.Context, err error) bool {
 // unblock fn.
 func (m *Manager) within(ctx context.Context, limit time.Duration, abort func(), fn func() error) error {
 	done := make(chan error, 1)
-	go func() { done <- fn() }()
+	go func() { done <- safe.Call("o navegador", fn) }()
 	timer := time.NewTimer(limit)
 	defer timer.Stop()
 	select {
@@ -406,7 +410,10 @@ func (m *Manager) release() {
 	if m.idle != nil {
 		m.idle.Stop()
 	}
-	m.idle = time.AfterFunc(m.IdleTimeout, m.stopIfIdle)
+	m.idle = time.AfterFunc(m.IdleTimeout, func() {
+		defer safe.Recover("o desligamento do navegador ocioso", nil)
+		m.stopIfIdle()
+	})
 }
 
 func (m *Manager) stopIfIdle() {

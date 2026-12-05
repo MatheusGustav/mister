@@ -17,8 +17,16 @@ const HomeEnv = "MISTER_HOME"
 type Config struct {
 	// Models maps the short names roles use to the provider's model ids.
 	Models map[string]string `json:"modelos"`
-	// MaxThreads is how many threads may run at the same time.
+	// MaxThreads is how many threads may run at the same time. Below it, a new
+	// thread still waits while memory is short.
 	MaxThreads int `json:"max_threads"`
+	// MemoryLimitMB is the soft memory limit of the Mister process, in MB:
+	// near it the garbage collector works harder. 0 takes 30% of the RAM of
+	// the machine.
+	MemoryLimitMB int `json:"limite_memoria_mb"`
+	// FreeRAMMinPct is the percentage of the machine's RAM that must stay
+	// available after a new thread starts; below it the thread waits in line.
+	FreeRAMMinPct int `json:"ram_livre_minima_pct"`
 	// HeavyLimit is how many heavy commands may run at the same time.
 	HeavyLimit int `json:"limite_pesado"`
 	// CompactTokens is the context size that triggers a compaction.
@@ -49,7 +57,8 @@ func Default() Config {
 			"sonnet": "claude-sonnet-5-5",
 			"haiku":  "claude-haiku-5-5",
 		},
-		MaxThreads:       3,
+		MaxThreads:       10,
+		FreeRAMMinPct:    10,
 		HeavyLimit:       1,
 		CompactTokens:    120_000,
 		MaxTokens:        32_000,
@@ -98,6 +107,9 @@ func (h Home) EmbeddingDir() string { return filepath.Join(h.Dir, "embedding") }
 func (h Home) HeavyDir() string  { return filepath.Join(h.Dir, "fila") }
 func (h Home) IndexFile() string { return filepath.Join(h.Dir, "indice.json") }
 
+// PanicLog is where the stacks of panics the Mister survived are kept.
+func (h Home) PanicLog() string { return filepath.Join(h.Dir, "panicos.log") }
+
 // BrowserDir is where the browser of the screenshot tool is downloaded, on the
 // first screenshot.
 func (h Home) BrowserDir() string { return filepath.Join(h.Dir, "browser") }
@@ -140,6 +152,10 @@ func (c Config) validate() error {
 	switch {
 	case c.MaxThreads < 1:
 		return errors.New("config: max_threads precisa ser 1 ou mais")
+	case c.MemoryLimitMB < 0:
+		return errors.New("config: limite_memoria_mb precisa ser 0 (automático) ou mais")
+	case c.FreeRAMMinPct < 0 || c.FreeRAMMinPct > 90:
+		return errors.New("config: ram_livre_minima_pct precisa ficar entre 0 e 90")
 	case c.HeavyLimit < 1:
 		return errors.New("config: limite_pesado precisa ser 1 ou mais")
 	case c.CompactTokens < 1000:

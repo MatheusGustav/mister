@@ -82,6 +82,7 @@ func (rt *Runtime) delegateTool() tool.Tool {
 		Name: "delegar",
 		Description: "Cria um thread: um agente novo, numa git worktree própria (pasta irmã do projeto, branch wt/<nome>, saindo do commit atual), " +
 			"com uma tarefa bem definida. Devolve na hora; o thread trabalha sozinho e o relatório chega por aguardar_threads. " +
+			"Se não houver vaga ou memória agora, o thread espera na fila e começa sozinho: não delegue de novo. " +
 			"A 'tarefa' é o único contexto que o thread recebe: escreva o pedido, o que já foi conferido no código e as decisões já tomadas.",
 		Schema: tool.Object([]string{"nome", "tarefa"}, map[string]any{
 			"nome":    tool.Str("nome curto do pedido, em minúsculas com hífens (vira o nome da worktree e da branch)"),
@@ -121,15 +122,14 @@ func (rt *Runtime) delegateTool() tool.Tool {
 				in.Esforco = r.Effort
 			}
 
-			rt.mu.Lock()
-			_, exists := rt.threads[in.Nome]
-			running := rt.activeLocked()
-			rt.mu.Unlock()
+			var exists bool
+			rt.locked(func() { _, exists = rt.threads[in.Nome] })
 			if exists {
 				return tool.Fail("já existe um thread %q nesta sessão. Para mandar uma correção a ele, use continuar_thread; para outro assunto, escolha outro nome.", in.Nome)
 			}
-			if running >= rt.opts.Config.MaxThreads {
-				return tool.Fail("já há %d threads rodando ou esperando resposta, que é o limite desta máquina. Use aguardar_threads e delegue de novo quando um terminar.", running)
+			// Checked before the worktree, so a full line leaves nothing behind.
+			if full, size := rt.queueFull(); full {
+				return tool.Fail("a fila já tem %d threads esperando, que é o máximo (o dobro de max_threads). Use aguardar_threads e delegue quando a fila andar.", size)
 			}
 
 			path := worktreePath(rt.opts.Project, in.Nome)
@@ -145,26 +145,39 @@ func (rt *Runtime) delegateTool() tool.Tool {
 			}
 
 			meta := AgentMeta{ID: in.Nome, Role: r.Name, Model: rt.opts.Config.Model(in.Modelo), Effort: in.Esforco,
-				Root: path, Branch: branch, Task: strings.TrimSpace(in.Tarefa), Status: StatusRunning}
+				Root: path, Branch: branch, Task: strings.TrimSpace(in.Tarefa), Status: StatusQueued}
 			a, err := rt.newAgent(meta, r, threadPreamble(meta, rt.opts.Project, rt.opts.Now()), nil)
 			if err != nil {
 				return tool.Fail("a worktree foi criada em %s, mas o thread não subiu: %v", path, err)
 			}
 			meta.Prefix = a.prefix()
 			t := &thread{agent: a, meta: meta}
-			rt.mu.Lock()
-			rt.threads[in.Nome] = t
-			rt.order = append(rt.order, in.Nome)
-			rt.mu.Unlock()
+			rt.locked(func() {
+				rt.threads[in.Nome] = t
+				rt.order = append(rt.order, in.Nome)
+			})
 			// The host reviews the diff of the worktree, so it may read it.
 			env.Workspace.AllowRead(path)
 
-			rt.start(ctx, t, threadHeader(meta, rt.opts.Project, rt.opts.Now()), meta.Task)
-			if err := rt.saveMeta(); err != nil {
-				return tool.Fail("o thread %s está rodando, mas a sessão não foi gravada: %v", in.Nome, err)
+			if err := rt.enqueue(ctx, t, meta.Task); err != nil {
+				// Left stopped with its task kept: continuar_thread puts it in line.
+				rt.locked(func() {
+					t.meta.Status, t.meta.Pending = StatusInterrupted, meta.Task
+					t.meta.Report, t.meta.Reported = "não entrou na fila: "+err.Error(), true
+				})
+				return tool.Fail("a worktree foi criada em %s, mas o thread não entrou na fila: %v. Ele fica parado com a tarefa guardada: use continuar_thread quando a fila andar.", path, err)
 			}
-			return tool.OK("thread %s lançado (agente %s, modelo %s, esforço %s) em %s, branch %s. Use aguardar_threads para receber o relatório.",
+			rt.pump()
+			status, reason := rt.threadState(in.Nome)
+			if err := rt.saveMeta(); err != nil {
+				return tool.Fail("o thread %s está %s, mas a sessão não foi gravada: %v", in.Nome, status, err)
+			}
+			launched := fmt.Sprintf("thread %s criado (agente %s, modelo %s, esforço %s) em %s, branch %s.",
 				in.Nome, r.Name, meta.Model, orDash(meta.Effort), path, branch)
+			if status == StatusQueued {
+				return tool.OK("%s Está na fila (%s) e começa sozinho quando houver vaga e memória. O relatório chega por aguardar_threads.", launched, reason)
+			}
+			return tool.OK("%s Já está rodando. Use aguardar_threads para receber o relatório.", launched)
 		},
 	}
 }
@@ -242,6 +255,8 @@ func (rt *Runtime) collect() (reports, running, waiting []string) {
 		switch {
 		case t.meta.Status == StatusRunning:
 			running = append(running, id)
+		case t.meta.Status == StatusQueued:
+			running = append(running, id+" (na fila)")
 		case t.meta.Status == StatusWaiting:
 			waiting = append(waiting, id)
 			if !t.meta.Asked {
@@ -284,15 +299,18 @@ func (rt *Runtime) continueTool() tool.Tool {
 			if strings.TrimSpace(in.Mensagem) == "" {
 				return tool.Fail("'mensagem' veio vazia.")
 			}
-			rt.mu.Lock()
-			t, ok := rt.threads[in.Nome]
-			var status string
-			if ok {
-				status = t.meta.Status
-			}
-			running := rt.activeLocked()
-			names := append([]string(nil), rt.order...)
-			rt.mu.Unlock()
+			var (
+				t      *thread
+				ok     bool
+				status string
+				names  []string
+			)
+			rt.locked(func() {
+				if t, ok = rt.threads[in.Nome]; ok {
+					status = t.meta.Status
+				}
+				names = append([]string(nil), rt.order...)
+			})
 			switch {
 			case !ok:
 				return tool.Fail("não existe thread %q nesta sessão. Threads: %s", in.Nome, strings.Join(names, ", "))
@@ -306,14 +324,21 @@ func (rt *Runtime) continueTool() tool.Tool {
 				return tool.OK("resposta entregue; o thread %s voltou a trabalhar de onde parou. Use aguardar_threads para receber o relatório.", in.Nome)
 			case status == StatusRunning:
 				return tool.Fail("o thread %s ainda está rodando. Espere ele terminar com aguardar_threads.", in.Nome)
+			case status == StatusQueued:
+				return tool.Fail("o thread %s já está na fila e começa sozinho. Espere o relatório com aguardar_threads.", in.Nome)
 			case t.agent == nil:
 				return tool.Fail("a worktree do thread %s não existe mais; ele não pode continuar. Delegue de novo com outro nome.", in.Nome)
-			case running >= rt.opts.Config.MaxThreads:
-				return tool.Fail("já há %d threads rodando ou esperando resposta, que é o limite desta máquina. Espere um terminar.", running)
 			}
-			rt.start(ctx, t, "", in.Mensagem)
+			if err := rt.enqueue(ctx, t, in.Mensagem); err != nil {
+				return tool.Fail("o thread %s não voltou: %v. Use aguardar_threads e tente quando a fila andar.", in.Nome, err)
+			}
+			rt.pump()
+			status, reason := rt.threadState(in.Nome)
 			if err := rt.saveMeta(); err != nil {
-				return tool.Fail("o thread %s voltou a rodar, mas a sessão não foi gravada: %v", in.Nome, err)
+				return tool.Fail("o thread %s está %s, mas a sessão não foi gravada: %v", in.Nome, status, err)
+			}
+			if status == StatusQueued {
+				return tool.OK("mensagem entregue; o thread %s está na fila (%s) e volta sozinho quando houver vaga e memória. O relatório chega por aguardar_threads.", in.Nome, reason)
 			}
 			return tool.OK("mensagem entregue; o thread %s voltou a rodar. Use aguardar_threads para receber o relatório.", in.Nome)
 		},

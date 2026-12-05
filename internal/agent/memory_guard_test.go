@@ -1,0 +1,168 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/MatheusGustav/mister/internal/provider"
+)
+
+// lineHost delegates what first returns, keeps the text of every answer it
+// gets back, and waits for threads until done says it has what it needs.
+func lineHost(first *provider.Response, seen *[]string, mu *sync.Mutex, done func(all string) bool, after func(n int)) func(int, provider.Request) (*provider.Response, error) {
+	return func(n int, req provider.Request) (*provider.Response, error) {
+		if n == 0 {
+			return first, nil
+		}
+		mu.Lock()
+		for _, b := range req.Messages[len(req.Messages)-1].Blocks {
+			*seen = append(*seen, b.Text)
+		}
+		all := strings.Join(*seen, "\n")
+		mu.Unlock()
+		if after != nil {
+			after(n)
+		}
+		if done(all) {
+			return say("ok"), nil
+		}
+		return wait(), nil
+	}
+}
+
+func TestRuntime_ThreadWaitsForMemoryAndStartsOnItsOwn(t *testing.T) {
+	t.Parallel()
+	var (
+		mu     sync.Mutex
+		seen   []string
+		checks atomic.Int32
+		needs  atomic.Uint64
+	)
+	s := newSession(t, testConfig(),
+		lineHost(delegate("pesado", "trabalho"), &seen, &mu,
+			func(all string) bool { return strings.Contains(all, "feito") }, nil),
+		func(int, provider.Request) (*provider.Response, error) { return say("feito"), nil })
+	s.rt.retryEvery = 20 * time.Millisecond
+	s.rt.opts.RoomForThread = func(need uint64) error {
+		needs.Store(need)
+		if checks.Add(1) == 1 {
+			return errors.New("pouca RAM")
+		}
+		return nil
+	}
+
+	if _, err := s.rt.Send(context.Background(), "vai"); err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Join(seen, "\n")
+	if !strings.Contains(all, "na fila (esperando memória") || !strings.Contains(all, "pouca RAM") {
+		t.Errorf("a delegação não disse que o thread esperava memória:\n%s", all)
+	}
+	if !strings.Contains(all, "feito") {
+		t.Errorf("o thread não começou sozinho quando a memória voltou:\n%s", all)
+	}
+	if checks.Load() < 2 {
+		t.Errorf("a memória foi checada %d vezes; o timer devia checar de novo", checks.Load())
+	}
+	if got := needs.Load(); got != threadNeedDefault {
+		t.Errorf("sem threads anteriores, a previsão devia ser o padrão: %d", got)
+	}
+}
+
+func TestRuntime_ThreadWaitsForAFreePlace(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig()
+	cfg.MaxThreads = 1
+	release := make(chan struct{})
+	var (
+		mu   sync.Mutex
+		seen []string
+	)
+	s := newSession(t, cfg,
+		lineHost(use(
+			toolUse{id: "a", name: "delegar", input: map[string]any{"nome": "primeiro", "tarefa": "x"}},
+			toolUse{id: "b", name: "delegar", input: map[string]any{"nome": "segundo", "tarefa": "y"}},
+		), &seen, &mu,
+			func(all string) bool {
+				return strings.Contains(all, "=== thread primeiro") && strings.Contains(all, "=== thread segundo")
+			},
+			func(n int) {
+				if n == 1 {
+					close(release)
+				}
+			}),
+		func(int, provider.Request) (*provider.Response, error) {
+			<-release
+			return say("feito"), nil
+		})
+
+	if _, err := s.rt.Send(context.Background(), "vai"); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) < 2 || !strings.Contains(seen[0], "Já está rodando") {
+		t.Fatalf("o primeiro devia rodar na hora: %v", seen)
+	}
+	if !strings.Contains(seen[1], "na fila (esperando vaga: 1 de 1") {
+		t.Errorf("o segundo devia esperar vaga: %q", seen[1])
+	}
+	all := strings.Join(seen, "\n")
+	if !strings.Contains(all, "=== thread segundo (terminou)") {
+		t.Errorf("o segundo não rodou quando o primeiro terminou:\n%s", all)
+	}
+}
+
+func TestRuntime_BrokenMemoryCheckKeepsTheThreadInLine(t *testing.T) {
+	t.Parallel()
+	var (
+		mu   sync.Mutex
+		seen []string
+		ran  atomic.Bool
+	)
+	s := newSession(t, testConfig(),
+		lineHost(delegate("pesado", "trabalho"), &seen, &mu, func(string) bool { return true }, nil),
+		func(int, provider.Request) (*provider.Response, error) {
+			ran.Store(true)
+			return say("feito"), nil
+		})
+	s.rt.opts.RoomForThread = func(uint64) error { panic("medidor quebrado") }
+
+	if _, err := s.rt.Send(context.Background(), "vai"); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) == 0 || !strings.Contains(seen[0], "na fila") || !strings.Contains(seen[0], "quebrou por dentro") {
+		t.Errorf("o panic da checagem devia deixar o thread na fila: %v", seen)
+	}
+	if ran.Load() {
+		t.Error("o thread rodou sem a checagem de memória passar")
+	}
+	if !strings.Contains(s.rt.Report(), "fila de threads: 1 esperando") {
+		t.Errorf("o relatório não mostra a fila:\n%s", s.rt.Report())
+	}
+}
+
+func TestRuntime_ThreadNeedFollowsThePastThreads(t *testing.T) {
+	t.Parallel()
+	s := newSession(t, testConfig(),
+		func(int, provider.Request) (*provider.Response, error) { return say("ok"), nil },
+		func(int, provider.Request) (*provider.Response, error) { return say("ok"), nil })
+	if got := s.rt.threadNeed(); got != threadNeedDefault {
+		t.Errorf("sem threads, quero o padrão: %d", got)
+	}
+	big := &Agent{}
+	big.stats.PeakHistoryBytes = 40 << 20
+	small := &Agent{}
+	small.stats.PeakHistoryBytes = 1 << 20
+	s.rt.locked(func() {
+		s.rt.threads["a"] = &thread{agent: big, meta: AgentMeta{ID: "a", Status: StatusDone}}
+		s.rt.threads["b"] = &thread{agent: small, meta: AgentMeta{ID: "b", Status: StatusFailed}}
+		s.rt.order = append(s.rt.order, "a", "b")
+	})
+	if got, want := s.rt.threadNeed(), uint64((40<<20+1<<20)/2*threadNeedFactor); got != want {
+		t.Errorf("previsão = %d, quero a média dos picos vezes %d: %d", got, threadNeedFactor, want)
+	}
+}

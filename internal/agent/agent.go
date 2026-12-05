@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"github.com/MatheusGustav/mister/internal/provider"
+	"github.com/MatheusGustav/mister/internal/safe"
 	"github.com/MatheusGustav/mister/internal/tool"
 )
 
@@ -169,17 +170,17 @@ func (a *Agent) prefix() string {
 // none). A tool call left without a result by a crash gets one saying so,
 // which keeps the conversation valid.
 func (a *Agent) Restore(history []provider.Message, stats *Stats) error {
-	a.mu.Lock()
-	if stats != nil {
-		a.stats = *stats
-	}
-	a.history = append([]provider.Message(nil), history...)
-	a.refreshSizeLocked()
 	var dangling []provider.Block
-	if n := len(a.history); n > 0 && a.history[n-1].Role == provider.RoleAssistant {
-		dangling = a.history[n-1].ToolUses()
-	}
-	a.mu.Unlock()
+	a.locked(func() {
+		if stats != nil {
+			a.stats = *stats
+		}
+		a.history = append([]provider.Message(nil), history...)
+		a.refreshSizeLocked()
+		if n := len(a.history); n > 0 && a.history[n-1].Role == provider.RoleAssistant {
+			dangling = a.history[n-1].ToolUses()
+		}
+	})
 
 	if len(dangling) == 0 {
 		return nil
@@ -213,7 +214,43 @@ func (a *Agent) Run(ctx context.Context, input string) (string, error) {
 // RunWith is Run with a header placed before the input (where the agent is
 // working, the date). The memory is searched with the input alone, so the
 // header does not blur the subject.
-func (a *Agent) RunWith(ctx context.Context, header, input string) (string, error) {
+//
+// A panic inside the turn ends only this turn, as a *safe.Panic error: the
+// history is left ready for the next message and the other agents go on.
+func (a *Agent) RunWith(ctx context.Context, header, input string) (answer string, err error) {
+	defer func() {
+		if _, broke := err.(*safe.Panic); broke {
+			a.afterPanic()
+		}
+	}()
+	defer safe.Recover("o agente "+a.set.ID, &err)
+	return a.runWith(ctx, header, input)
+}
+
+// afterPanic answers the tool calls a broken turn left without a result, so
+// the history stays valid for the API. Every lock of the agent is freed by a
+// deferred unlock, so the panic cannot have left a.mu taken.
+func (a *Agent) afterPanic() {
+	var dangling []provider.Block
+	a.locked(func() {
+		if n := len(a.history); n > 0 && a.history[n-1].Role == provider.RoleAssistant {
+			dangling = a.history[n-1].ToolUses()
+		}
+	})
+	if len(dangling) == 0 {
+		return
+	}
+	results := make([]provider.Block, 0, len(dangling))
+	for _, use := range dangling {
+		results = append(results, provider.ToolResult(use.ToolUseID,
+			"o agente quebrou por dentro antes de esta ferramenta devolver o resultado. Confira o estado atual antes de repetir.", true))
+	}
+	if err := a.append(provider.Message{Role: provider.RoleUser, Blocks: results}); err != nil {
+		a.notice("não consegui gravar o reparo da conversa: " + err.Error())
+	}
+}
+
+func (a *Agent) runWith(ctx context.Context, header, input string) (string, error) {
 	// Compacting before the new input keeps it out of the summary, and lets
 	// the memory search below deliver again the notes that left with the history.
 	if a.needsCompaction() {
@@ -378,6 +415,15 @@ func (a *Agent) runTools(ctx context.Context, uses []provider.Block) []provider.
 	results := make([]provider.Block, len(uses))
 	run := func(i int) {
 		use := uses[i]
+		// Parallel calls run in goroutines of their own, where the recover of
+		// RunWith does not reach: a panic here fails only this call.
+		var broke error
+		defer func() {
+			if broke != nil {
+				results[i] = provider.ToolResult(use.ToolUseID, broke.Error()+". Tente de outro jeito.", true)
+			}
+		}()
+		defer safe.Recover("a chamada de "+use.ToolName, &broke)
 		call := tool.Call{Name: use.ToolName, Input: use.Input}
 		if a.hooks.OnToolCall != nil {
 			a.hooks.OnToolCall(a.set.ID, call)
@@ -415,9 +461,7 @@ func (a *Agent) runTools(ctx context.Context, uses []provider.Block) []provider.
 		start = end
 	}
 
-	a.mu.Lock()
-	a.stats.ToolCalls += len(uses)
-	a.mu.Unlock()
+	a.locked(func() { a.stats.ToolCalls += len(uses) })
 	return results
 }
 
@@ -438,10 +482,10 @@ func (a *Agent) appendUser(blocks []provider.Block) error {
 }
 
 func (a *Agent) append(msg provider.Message) error {
-	a.mu.Lock()
-	a.history = append(a.history, msg)
-	a.refreshSizeLocked()
-	a.mu.Unlock()
+	a.locked(func() {
+		a.history = append(a.history, msg)
+		a.refreshSizeLocked()
+	})
 	if a.journal == nil {
 		return nil
 	}
@@ -455,6 +499,14 @@ func (a *Agent) snapshot() []provider.Message {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return append([]provider.Message(nil), a.history...)
+}
+
+// locked runs fn with a.mu held. The unlock is deferred, so a panic in fn
+// still frees the lock and the agent can answer again.
+func (a *Agent) locked(fn func()) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	fn()
 }
 
 func (a *Agent) refreshSizeLocked() {

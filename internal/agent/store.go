@@ -23,7 +23,10 @@ const (
 	StatusRunning = "rodando"
 	// StatusWaiting is a thread stopped in the middle of its task until the
 	// host answers the question it asked.
-	StatusWaiting     = "esperando resposta"
+	StatusWaiting = "esperando resposta"
+	// StatusQueued is a thread in line, waiting for a free place or for
+	// memory; it starts on its own.
+	StatusQueued      = "na fila"
 	StatusDone        = "terminou"
 	StatusFailed      = "falhou"
 	StatusInterrupted = "interrompido"
@@ -43,6 +46,8 @@ type AgentMeta struct {
 	Report string `json:"relatorio,omitempty"`
 	// Reported says the host already received the report.
 	Reported bool `json:"entregue,omitempty"`
+	// Pending is what a thread in line will run when it starts.
+	Pending string `json:"pendente,omitempty"`
 	// Question is what a waiting thread asked the host; Asked says the host
 	// already received it.
 	Question string `json:"pergunta,omitempty"`
