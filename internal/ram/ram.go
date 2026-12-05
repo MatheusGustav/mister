@@ -120,6 +120,8 @@ type Guard struct {
 	// Reclaim frees what the process no longer uses. Check calls it before
 	// saying no, so memory the runtime merely kept does not count as taken.
 	Reclaim func()
+	// Now is the clock that spaces the collections; nil is time.Now.
+	Now func() time.Time
 
 	mu        sync.Mutex
 	reclaimed time.Time
@@ -143,12 +145,16 @@ func (g *Guard) Check(need uint64) error {
 }
 
 func (g *Guard) mayReclaim() bool {
+	now := time.Now
+	if g.Now != nil {
+		now = g.Now
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if !g.reclaimed.IsZero() && time.Since(g.reclaimed) < reclaimEvery {
+	if !g.reclaimed.IsZero() && now().Sub(g.reclaimed) < reclaimEvery {
 		return false
 	}
-	g.reclaimed = time.Now()
+	g.reclaimed = now()
 	return true
 }
 

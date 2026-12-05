@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 )
 
 const gb = 1 << 30
@@ -82,12 +83,15 @@ func TestGuard_Check(t *testing.T) {
 func TestGuard_ReclaimsBeforeSayingNo(t *testing.T) {
 	used := uint64(900 << 20)
 	reclaims := 0
+	// A clock of its own: the test does not depend on how fast the machine is.
+	clock := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 	g := &Guard{
 		Limit:   1 * gb,
 		FreeMin: 0.10,
 		Used:    func() uint64 { return used },
 		System:  func() (System, error) { return System{Total: 8 * gb, Available: 4 * gb}, nil },
 		Reclaim: func() { reclaims++; used = 100 << 20 },
+		Now:     func() time.Time { return clock },
 	}
 	if err := g.Check(0); err != nil {
 		t.Fatalf("depois da limpeza havia espaço, mas recusou: %v", err)
@@ -103,6 +107,16 @@ func TestGuard_ReclaimsBeforeSayingNo(t *testing.T) {
 	}
 	if reclaims != 1 {
 		t.Errorf("limpou de novo cedo demais: %d vezes", reclaims)
+	}
+
+	// Once the interval passes, it may collect again.
+	clock = clock.Add(reclaimEvery)
+	used = 900 << 20
+	if err := g.Check(0); err != nil {
+		t.Errorf("passado o intervalo, devia limpar e aceitar: %v", err)
+	}
+	if reclaims != 2 {
+		t.Errorf("limpou %d vezes, quero 2", reclaims)
 	}
 }
 
