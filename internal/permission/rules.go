@@ -244,8 +244,8 @@ func locate(c command, target string) where {
 	return outside
 }
 
-// rmOutside: rm that reaches outside the work folder, or a recursive rm of
-// the whole folder or of a path only the shell knows.
+// rmOutside: rm that reaches outside the work folder or a path only the
+// shell knows, or a recursive rm of the whole folder.
 func rmOutside(c command) bool {
 	if c.prog() != "rm" {
 		return false
@@ -253,9 +253,9 @@ func rmOutside(c command) bool {
 	recursive := hasFlag(c.args[1:], "rR", "--recursive")
 	for _, t := range operands(c.args[1:]) {
 		switch locate(c, t) {
-		case outside:
+		case outside, unknown:
 			return true
-		case whole, unknown:
+		case whole:
 			if recursive {
 				return true
 			}
@@ -338,13 +338,9 @@ func gitDiscard(c command) bool {
 	case "clean":
 		return hasFlag(args, "f", "--force")
 	case "checkout":
-		for i, a := range args {
-			if a == "--" && i+1 < len(args) {
-				return true
-			}
-		}
-		ops := operands(args)
-		return hasFlag(args, "f", "--force") || (len(ops) == 1 && ops[0] == ".")
+		return hasFlag(args, "f", "--force", "--pathspec-from-file") || checkoutPaths(c, args)
+	case "switch":
+		return hasFlag(args, "f", "--force", "--discard-changes")
 	case "restore":
 		staged := hasFlag(args, "S", "--staged")
 		worktree := hasFlag(args, "W", "--worktree")
@@ -365,6 +361,39 @@ func gitDiscard(c command) bool {
 		return hasFlag(args, "", "--prune")
 	}
 	return false
+}
+
+// checkoutPaths: git checkout given files, which overwrites their uncommitted
+// changes. One name alone is a branch, unless it is a file that exists.
+func checkoutPaths(c command, args []string) bool {
+	var ops []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--":
+			return i+1 < len(args)
+		case inSet(a, "-b", "-B", "--orphan"):
+			i++
+		case strings.HasPrefix(a, "-") && a != "-":
+		default:
+			ops = append(ops, a)
+		}
+	}
+	if len(ops) != 1 {
+		return len(ops) > 1
+	}
+	p := ops[0]
+	if p == "." || strings.ContainsAny(p, "*?[") {
+		return true
+	}
+	if !filepath.IsAbs(p) {
+		if c.cwd == "" {
+			return false
+		}
+		p = filepath.Join(c.cwd, p)
+	}
+	_, err := os.Stat(p)
+	return err == nil
 }
 
 func systemLevel(c command) bool {
@@ -402,19 +431,16 @@ func systemLevel(c command) bool {
 }
 
 func chmodOutside(c command) bool {
-	if !inSet(c.prog(), "chmod", "chown", "chgrp", "chattr", "setfacl") {
-		return false
-	}
-	ops := operands(c.args[1:])
-	if len(ops) < 2 {
+	prog := c.prog()
+	if !inSet(prog, "chmod", "chown", "chgrp", "chattr", "setfacl") {
 		return false
 	}
 	recursive := hasFlag(c.args[1:], "R", "--recursive")
-	for _, t := range ops[1:] {
+	for _, t := range permTargets(prog, c.args[1:]) {
 		switch locate(c, t) {
-		case outside:
+		case outside, unknown:
 			return true
-		case whole, unknown:
+		case whole:
 			if recursive {
 				return true
 			}
@@ -423,8 +449,50 @@ func chmodOutside(c command) bool {
 	return false
 }
 
-// redirectOutside: > or >> to a file outside the work folder. /tmp and the
-// usual devices are fine: logs and servers' output go there.
+// permTargets are the files chmod and its kin change: what follows the mode,
+// the owner or the ACL. A mode like -x looks like a flag, but is the mode.
+func permTargets(prog string, args []string) []string {
+	var ops []string
+	ended := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case ended || a == "-" || !strings.HasPrefix(a, "-"):
+			ops = append(ops, a)
+		case a == "--":
+			ended = true
+		case prog == "chmod" && onlyOf(a[1:], "rwxXstugo=+-,01234567"),
+			prog == "chattr" && onlyOf(a[1:], "aAcCdDeFijmPsStTux"):
+			ops = append(ops, a)
+		case prog == "chattr" && inSet(a, "-v", "-p"),
+			prog == "setfacl" && inSet(a, "-m", "-M", "-x", "-X", "--modify", "--modify-file", "--remove", "--remove-file", "--set", "--set-file"):
+			i++
+		}
+	}
+	if prog == "setfacl" {
+		return ops
+	}
+	if len(ops) < 2 {
+		return nil
+	}
+	return ops[1:]
+}
+
+func onlyOf(s, set string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if !strings.ContainsRune(set, r) {
+			return false
+		}
+	}
+	return true
+}
+
+// redirectOutside: > or >> to a file outside the work folder, or to a path
+// only the shell knows. /tmp and the usual devices are fine: logs and
+// servers' output go there.
 func redirectOutside(c command) bool {
 	for _, t := range c.redirects {
 		if inSet(t, "/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty") || strings.HasPrefix(t, "&") {
@@ -433,13 +501,16 @@ func redirectOutside(c command) bool {
 		if strings.HasPrefix(filepath.Clean(t), "/tmp/") || strings.HasPrefix(filepath.Clean(t), os.TempDir()+"/") {
 			continue
 		}
-		if locate(c, t) == outside {
+		if w := locate(c, t); w == outside || w == unknown {
 			return true
 		}
 	}
 	if c.prog() == "tee" {
 		for _, t := range operands(c.args[1:]) {
-			if !strings.HasPrefix(filepath.Clean(t), "/tmp/") && locate(c, t) == outside {
+			if strings.HasPrefix(filepath.Clean(t), "/tmp/") {
+				continue
+			}
+			if w := locate(c, t); w == outside || w == unknown {
 				return true
 			}
 		}
@@ -508,37 +579,99 @@ var wrappers = map[string]bool{
 	"setsid": true, "unbuffer": true, "chronic": true, "flock": true,
 }
 
+// wrapperValues are the wrapper options that take the next word as value.
+var wrapperValues = map[string][]string{
+	"env":     {"-u", "--unset", "-C", "--chdir", "-S", "--split-string"},
+	"exec":    {"-a"},
+	"time":    {"-f", "--format", "-o", "--output"},
+	"nice":    {"-n", "--adjustment"},
+	"ionice":  {"-c", "--class", "-n", "--classdata", "-p", "--pid", "-P", "--pgid", "-u", "--uid"},
+	"stdbuf":  {"-i", "--input", "-o", "--output", "-e", "--error"},
+	"timeout": {"-k", "--kill-after", "-s", "--signal"},
+	"xargs":   {"-a", "--arg-file", "-E", "-I", "-L", "-d", "--delimiter", "-n", "--max-args", "-P", "--max-procs", "-s", "--max-chars", "--process-slot-var"},
+	"watch":   {"-n", "--interval", "-q", "--equexit"},
+	"flock":   {"-w", "--wait", "--timeout", "-E", "--conflict-exit-code", "-c", "--command"},
+}
+
 // unwrap drops leading variable assignments and wrapper programs with their
-// options, so "FOO=1 timeout 5 rm -rf /" is seen as "rm -rf /".
-func unwrap(args []string) []string {
+// options, so "FOO=1 timeout 5 rm -rf /" is seen as "rm -rf /". It also
+// returns the folder the command runs in, which env -C changes.
+func unwrap(args []string, cwd string) ([]string, string) {
 	for len(args) > 0 {
 		a := args[0]
 		if eq := strings.IndexByte(a, '='); eq > 0 && !strings.HasPrefix(a, "-") && isName(a[:eq]) {
 			args = args[1:]
 			continue
 		}
-		if !wrappers[filepath.Base(a)] {
-			return args
-		}
 		prog := filepath.Base(a)
+		if !wrappers[prog] {
+			return args, cwd
+		}
 		args = args[1:]
-		for len(args) > 0 {
-			next := args[0]
-			if strings.HasPrefix(next, "-") {
-				args = args[1:]
-				if inSet(prog, "timeout", "nice", "ionice", "stdbuf", "xargs", "watch", "flock") && !strings.Contains(next, "=") && len(next) == 2 && len(args) > 0 && inSet(next, "-n", "-s", "-k", "-c", "-i", "-o", "-e", "-I", "-L", "-P", "-d", "-w") {
-					args = args[1:]
-				}
-				continue
+		direct := false
+		for len(args) > 0 && strings.HasPrefix(args[0], "-") {
+			opt, value, joined := optionValue(args[0])
+			args = args[1:]
+			if prog == "watch" && inSet(opt, "-x", "--exec") {
+				direct = true
 			}
-			if (prog == "timeout" || prog == "flock") && len(args) > 1 {
-				// timeout DURATION cmd, flock FILE cmd
-				args = args[1:]
+			if !joined && inSet(opt, wrapperValues[prog]...) && len(args) > 0 {
+				value, args = args[0], args[1:]
 			}
-			break
+			switch {
+			case prog == "env" && inSet(opt, "-C", "--chdir"):
+				cwd = moveTo(cwd, value)
+			case prog == "env" && inSet(opt, "-S", "--split-string"):
+				args = append(strings.Fields(value), args...)
+			case prog == "flock" && inSet(opt, "-c", "--command"):
+				return []string{"sh", "-c", value}, cwd
+			}
+		}
+		if prog == "watch" && !direct && len(args) > 0 {
+			// watch hands its words to sh -c.
+			return []string{"sh", "-c", strings.Join(args, " ")}, cwd
+		}
+		if (prog == "timeout" || prog == "flock") && len(args) > 1 {
+			// timeout DURATION cmd, flock FILE cmd
+			args = args[1:]
+			if prog == "flock" && inSet(args[0], "-c", "--command") && len(args) > 1 {
+				return []string{"sh", "-c", args[1]}, cwd
+			}
 		}
 	}
-	return args
+	return args, cwd
+}
+
+// optionValue splits --name=value and -Xvalue; joined says the value came in
+// the same word.
+func optionValue(a string) (opt, value string, joined bool) {
+	if strings.HasPrefix(a, "--") {
+		name, v, ok := strings.Cut(a, "=")
+		return name, v, ok
+	}
+	if len(a) > 2 {
+		return a[:2], a[2:], true
+	}
+	return a, "", false
+}
+
+// moveTo is the folder after cd target, from cwd; "" when only the shell
+// knows it.
+func moveTo(cwd, target string) string {
+	switch {
+	case strings.ContainsAny(target, "$`") || target == "-":
+		return ""
+	case filepath.IsAbs(target):
+		return filepath.Clean(target)
+	case strings.HasPrefix(target, "~"):
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, strings.TrimPrefix(target, "~"))
+		}
+		return ""
+	case cwd != "":
+		return filepath.Join(cwd, target)
+	}
+	return ""
 }
 
 func isName(s string) bool {
@@ -560,7 +693,8 @@ func parseLine(line, root string) []command {
 func parseIn(line, root, cwd string, depth int) []command {
 	var cmds []command
 	for _, seg := range split(line) {
-		c := command{args: unwrap(seg.words), redirects: seg.redirects, cwd: cwd, root: root}
+		args, at := unwrap(seg.words, cwd)
+		c := command{args: args, redirects: seg.redirects, cwd: at, root: root}
 		if len(c.args) == 0 {
 			if len(c.redirects) > 0 {
 				cmds = append(cmds, c)
@@ -573,36 +707,54 @@ func parseIn(line, root, cwd string, depth int) []command {
 			ops := operands(c.args[1:])
 			switch {
 			case len(ops) == 0:
-				cwd = ""
-				if home, err := os.UserHomeDir(); err == nil {
-					cwd = home
-				}
-			case strings.ContainsAny(ops[0], "$`") || ops[0] == "-":
-				cwd = ""
-			case filepath.IsAbs(ops[0]):
-				cwd = filepath.Clean(ops[0])
-			case strings.HasPrefix(ops[0], "~"):
-				cwd = ""
-				if home, err := os.UserHomeDir(); err == nil {
-					cwd = filepath.Join(home, strings.TrimPrefix(ops[0], "~"))
-				}
-			case cwd != "":
-				cwd = filepath.Join(cwd, ops[0])
+				cwd = moveTo(cwd, "~")
+			default:
+				cwd = moveTo(cwd, ops[0])
 			}
 			continue
 		case depth < 3 && inSet(prog, "sh", "bash", "zsh", "dash", "ksh", "fish"):
-			for i, a := range c.args[1:] {
-				if strings.HasPrefix(a, "-") && strings.Contains(a, "c") && i+2 < len(c.args) {
-					cmds = append(cmds, parseIn(c.args[i+2], root, cwd, depth+1)...)
-					break
-				}
+			if s, ok := shellString(c.args[1:]); ok {
+				cmds = append(cmds, parseIn(s, root, c.cwd, depth+1)...)
 			}
 		case depth < 3 && prog == "eval":
-			cmds = append(cmds, parseIn(strings.Join(c.args[1:], " "), root, cwd, depth+1)...)
+			cmds = append(cmds, parseIn(strings.Join(c.args[1:], " "), root, c.cwd, depth+1)...)
 		}
 		cmds = append(cmds, c)
 	}
 	return cmds
+}
+
+// shellString is the command string of sh -c: the first word that is not an
+// option, when a short option group has the c.
+func shellString(args []string) (string, bool) {
+	hasC := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--" || a == "-":
+			if i+1 < len(args) {
+				return args[i+1], hasC
+			}
+			return "", false
+		case strings.HasPrefix(a, "--command="):
+			return strings.TrimPrefix(a, "--command="), true
+		case a == "--command":
+			if i+1 < len(args) {
+				return args[i+1], true
+			}
+			return "", false
+		case inSet(a, "--rcfile", "--init-file", "-o", "+o", "-O", "+O"):
+			i++
+		case strings.HasPrefix(a, "--"):
+		case strings.HasPrefix(a, "-") || strings.HasPrefix(a, "+"):
+			if a[0] == '-' && strings.Contains(a[1:], "c") {
+				hasC = true
+			}
+		default:
+			return a, hasC
+		}
+	}
+	return "", false
 }
 
 type segment struct {
@@ -611,9 +763,10 @@ type segment struct {
 }
 
 // split is a small shell lexer: quotes, escapes, the operators that end a
-// simple command (; & | && || newline, parentheses, $( and backticks) and
-// the redirections. Text inside $( ) and backticks is split too, as commands
-// of its own.
+// simple command (; & | && || newline, parentheses) and the redirections.
+// Text inside $( ) and backticks, quoted with " or not, is split too, as
+// commands of its own that come before the one around it; that one keeps
+// the text in its word, so the word counts as known only to the shell.
 func split(line string) []segment {
 	var (
 		segs    []segment
@@ -651,6 +804,21 @@ func split(line string) []segment {
 		cur = segment{}
 	}
 	runes := []rune(line)
+	subst := func(i int) int {
+		inner := i + 1
+		end := 0
+		if runes[i] == '$' {
+			inner++
+			end = closeParen(runes, inner)
+		} else {
+			end = closeTick(runes, inner)
+		}
+		segs = append(segs, split(string(runes[inner:min(end, len(runes))]))...)
+		stop := min(end+1, len(runes))
+		word.WriteString(string(runes[i:stop]))
+		inWord = true
+		return stop - 1
+	}
 	for i := 0; i < len(runes); i++ {
 		r := runes[i]
 		switch {
@@ -667,6 +835,8 @@ func split(line string) []segment {
 			case r == '\\' && i+1 < len(runes) && strings.ContainsRune(`"\$`+"`", runes[i+1]):
 				i++
 				word.WriteRune(runes[i])
+			case isSubst(runes, i):
+				i = subst(i)
 			default:
 				word.WriteRune(r)
 			}
@@ -683,7 +853,9 @@ func split(line string) []segment {
 			inWord = true
 		case r == ' ' || r == '\t':
 			endWord()
-		case r == '\n' || r == ';' || r == '&' || r == '|' || r == '(' || r == ')' || r == '`' || isBrace(runes, i, inWord):
+		case isSubst(runes, i):
+			i = subst(i)
+		case r == '\n' || r == ';' || r == '&' || r == '|' || r == '(' || r == ')' || isBrace(runes, i, inWord):
 			if r == '&' && i+1 < len(runes) && runes[i+1] == '>' {
 				endWord()
 				pending = ">"
@@ -697,9 +869,6 @@ func split(line string) []segment {
 				continue
 			}
 			endSeg()
-		case r == '$' && i+1 < len(runes) && runes[i+1] == '(':
-			endSeg()
-			i++
 		case r == '>' || r == '<':
 			// 2> and 2>&1: a word of digits right before is a descriptor.
 			if inWord && isDigits(word.String()) {
@@ -711,13 +880,18 @@ func split(line string) []segment {
 			if i+1 < len(runes) && runes[i+1] == '>' {
 				i++
 			}
-			if i+1 < len(runes) && runes[i+1] == '&' {
-				// >&2: duplication, no file.
+			if r == '>' && i+1 < len(runes) && runes[i+1] == '|' {
 				i++
-				for i+1 < len(runes) && (runes[i+1] >= '0' && runes[i+1] <= '9' || runes[i+1] == '-') {
-					i++
+			}
+			if i+1 < len(runes) && runes[i+1] == '&' {
+				i++
+				if i+1 < len(runes) && (isDigits(string(runes[i+1])) || runes[i+1] == '-') {
+					// >&2: duplication, no file. >&file writes the file.
+					for i+1 < len(runes) && (isDigits(string(runes[i+1])) || runes[i+1] == '-') {
+						i++
+					}
+					continue
 				}
-				continue
 			}
 			if r == '>' {
 				pending = ">"
@@ -731,6 +905,52 @@ func split(line string) []segment {
 	}
 	endSeg()
 	return segs
+}
+
+func isSubst(runes []rune, i int) bool {
+	return runes[i] == '`' || (runes[i] == '$' && i+1 < len(runes) && runes[i+1] == '(')
+}
+
+// closeParen is the index of the ) that closes a $( whose text starts at i,
+// or len(runes) when there is none.
+func closeParen(runes []rune, i int) int {
+	depth := 1
+	var quote rune
+	for ; i < len(runes); i++ {
+		r := runes[i]
+		switch {
+		case r == '\\' && quote != '\'':
+			i++
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			}
+		case r == '\'' || r == '"':
+			quote = r
+		case r == '(':
+			depth++
+		case r == ')':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return len(runes)
+}
+
+// closeTick is the index of the backtick that closes one whose text starts
+// at i, or len(runes) when there is none.
+func closeTick(runes []rune, i int) int {
+	for ; i < len(runes); i++ {
+		switch runes[i] {
+		case '\\':
+			i++
+		case '`':
+			return i
+		}
+	}
+	return len(runes)
 }
 
 func isDigits(s string) bool {

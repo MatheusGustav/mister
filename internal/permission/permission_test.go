@@ -48,6 +48,16 @@ func TestMatch(t *testing.T) {
 		{"docker compose up -d", ""},
 		{"chmod +x scripts/run.sh", ""},
 		{"rm {a,b}.txt", ""},
+		{"echo \"$(date)\" > data.txt", ""},
+		{"git checkout master", ""},
+		{"git checkout -b novo origin/master", ""},
+		{"git switch -c novo", ""},
+		{"bash script.sh", ""},
+		{"bash -o pipefail -c 'go test ./...'", ""},
+		{"echo x >&2", ""},
+		{"xargs -I {} echo {}", ""},
+		{"watch -n 2 'git status'", ""},
+		{"setfacl -m u:$USER:rwx dist", ""},
 
 		{"sudo apt install x", "comando como root"},
 		{"FOO=1 timeout 5 sudo ls", "comando como root"},
@@ -102,6 +112,42 @@ func TestMatch(t *testing.T) {
 		{"docker system prune -a", "apagar dados do docker"},
 		{"docker volume rm dados", "apagar dados do docker"},
 		{"docker compose down -v", "apagar dados do docker"},
+
+		// Ways of writing that once hid the command from the rules.
+		{"bash --norc -c 'rm -rf ~'", "apagar fora da pasta"},
+		{"bash --rcfile x -c 'rm -rf ~'", "apagar fora da pasta"},
+		{"bash -ec 'rm -rf ~'", "apagar fora da pasta"},
+		{"echo \"$(rm -rf ~)\"", "apagar fora da pasta"},
+		{"echo \"`rm -rf ~`\"", "apagar fora da pasta"},
+		{"echo $(rm -rf ~)", "apagar fora da pasta"},
+		{"env -u FOO rm -rf ~", "apagar fora da pasta"},
+		{"env -C / rm -rf home", "apagar fora da pasta"},
+		{"env -S 'rm -rf ~'", "apagar fora da pasta"},
+		{"exec -a x rm -rf ~", "apagar fora da pasta"},
+		{"xargs -a lista.txt rm -rf /var", "apagar fora da pasta"},
+		{"flock /tmp/l -c 'rm -rf ~'", "apagar fora da pasta"},
+		{"watch 'rm -rf ~'", "apagar fora da pasta"},
+		{"watch -n 5 rm -rf ~", "apagar fora da pasta"},
+		{"watch -x rm -rf ~", "apagar fora da pasta"},
+		{"echo x >| ~/.bashrc", "escrever fora da pasta"},
+		{"echo x >&/home/u/.bashrc", "escrever fora da pasta"},
+		{"echo x >& /etc/hosts", "escrever fora da pasta"},
+		{"chmod -x ~/bin/tool", "permissões fora da pasta"},
+		{"chmod -R -w ~", "permissões fora da pasta"},
+		{"chattr -i /etc/hosts", "permissões fora da pasta"},
+		{"setfacl -b ~/x", "permissões fora da pasta"},
+		{"git switch --discard-changes main", "descartar alterações"},
+		{"git switch -f main", "descartar alterações"},
+		{"git checkout HEAD arquivo.go", "descartar alterações"},
+		{"git checkout '*.go'", "descartar alterações"},
+
+		// A path only the shell knows asks, whatever the command does to it.
+		{"rm $HOME/.ssh/id_rsa", "apagar fora da pasta"},
+		{`rm "$f"`, "apagar fora da pasta"},
+		{"rm \"$(pwd)/x\"", "apagar fora da pasta"},
+		{"echo x > $HOME/.bashrc", "escrever fora da pasta"},
+		{"echo x | tee \"$LOG\"", "escrever fora da pasta"},
+		{"chmod 600 $ARQ", "permissões fora da pasta"},
 	}
 	for _, c := range cases {
 		got, ok := Match(rules, c.line, root)
@@ -114,6 +160,21 @@ func TestMatch(t *testing.T) {
 	}
 }
 
+func TestMatch_CheckoutOfAFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rules := DefaultRules()
+	if got, ok := Match(rules, "git checkout main.go", dir); !ok || got.Name != "descartar alterações" {
+		t.Errorf("checkout de arquivo que existe descarta: %q %v", got.Name, ok)
+	}
+	if _, ok := Match(rules, "git checkout main", dir); ok {
+		t.Error("checkout de branch passa")
+	}
+}
+
 func TestSplit(t *testing.T) {
 	t.Parallel()
 	segs := split(`a "b c" 'd' e\ f > out.txt 2>&1 | g $(h i) ; j &>log`)
@@ -123,7 +184,7 @@ func TestSplit(t *testing.T) {
 		words = append(words, s.words)
 		redirects = append(redirects, s.redirects...)
 	}
-	want := [][]string{{"a", "b c", "d", "e f"}, {"g"}, {"h", "i"}, {"j"}}
+	want := [][]string{{"a", "b c", "d", "e f"}, {"h", "i"}, {"g", "$(h i)"}, {"j"}}
 	if len(words) != len(want) {
 		t.Fatalf("segmentos: %q", words)
 	}
