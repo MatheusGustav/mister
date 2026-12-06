@@ -301,6 +301,7 @@ func (a *Agent) runWith(ctx context.Context, header, input string) (string, erro
 	}
 
 	pauses, cuts := 0, 0
+	var loops loopWatch
 	for range a.set.MaxIterations {
 		if err := ctx.Err(); err != nil {
 			return "", fmt.Errorf("agente %s interrompido: %w", a.set.ID, err)
@@ -347,6 +348,8 @@ func (a *Agent) runWith(ctx context.Context, header, input string) (string, erro
 			}
 		case len(uses) > 0:
 			results := a.runTools(ctx, uses)
+			// The warnings go after the tool results, which must come first.
+			results = append(results, loops.observe(uses)...)
 			// The subject may have changed in the middle of the work, with no
 			// new message: search the memory with what just happened.
 			results = append(results, a.remember(ctx, roundSubject(uses, results))...)

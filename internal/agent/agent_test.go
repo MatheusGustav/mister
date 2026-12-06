@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -341,6 +342,190 @@ func TestAgent_Run_StopsAtMaxIterations(t *testing.T) {
 	}
 	if n := h.provider.count(); n != 3 {
 		t.Errorf("fez %d pedidos, quero 3", n)
+	}
+}
+
+// loopRun runs an agent that makes the given rounds of calls, one round per
+// answer, and then finishes. It returns the messages that answered each round
+// and how many times each tool ran.
+func loopRun(t *testing.T, rounds ...[]toolUse) ([]provider.Message, map[string]int) {
+	t.Helper()
+	var mu sync.Mutex
+	ran := map[string]int{}
+	counted := func(name string) tool.Tool {
+		return simpleTool(name, false, func(context.Context) tool.Result {
+			mu.Lock()
+			defer mu.Unlock()
+			ran[name]++
+			return tool.OK("feito")
+		})
+	}
+	h := newHarness(t, Settings{}, func(n int, _ provider.Request) (*provider.Response, error) {
+		if n < len(rounds) {
+			return use(rounds[n]...), nil
+		}
+		return say("pronto"), nil
+	}, counted("ler"), counted("outra"), counted(waitThreadsTool))
+	if _, err := h.agent.Run(context.Background(), "vai"); err != nil {
+		t.Fatal(err)
+	}
+	var answers []provider.Message
+	for i := 1; i <= len(rounds); i++ {
+		sent := h.provider.request(i).Messages
+		answers = append(answers, sent[len(sent)-1])
+	}
+	return answers, ran
+}
+
+// loopWarnings returns the loop warnings of a message, and checks that every
+// tool result comes before them.
+func loopWarnings(t *testing.T, msg provider.Message) []string {
+	t.Helper()
+	var warnings []string
+	for _, b := range msg.Blocks {
+		switch {
+		case b.Type == provider.BlockText && strings.Contains(b.Text, "mesmos argumentos"):
+			warnings = append(warnings, b.Text)
+		case b.Type == provider.BlockToolResult && len(warnings) > 0:
+			t.Errorf("um resultado de ferramenta veio depois do aviso: %+v", msg.Blocks)
+		}
+	}
+	return warnings
+}
+
+func call(name string, input any) []toolUse {
+	return []toolUse{{id: "x", name: name, input: input}}
+}
+
+func TestAgent_Run_WarnsOnTheThirdEqualCallInARow(t *testing.T) {
+	t.Parallel()
+	read := call("ler", map[string]any{"caminho": "a.go"})
+	answers, ran := loopRun(t, read, read, read, read)
+	for i, want := range []int{0, 0, 1, 1} {
+		if got := loopWarnings(t, answers[i]); len(got) != want {
+			t.Errorf("rodada %d: %d avisos, quero %d: %q", i+1, len(got), want, got)
+		}
+	}
+	if got := loopWarnings(t, answers[2]); len(got) == 1 && got[0] != loopWarning("ler", 3) {
+		t.Errorf("aviso da 3ª = %q", got[0])
+	}
+	if got := loopWarnings(t, answers[3]); len(got) == 1 && got[0] != loopWarning("ler", 4) {
+		t.Errorf("aviso da 4ª = %q", got[0])
+	}
+	if ran["ler"] != 4 {
+		t.Errorf("o aviso não pode impedir a chamada: rodou %d vezes, quero 4", ran["ler"])
+	}
+	if r := answers[2].Blocks[0]; r.Type != provider.BlockToolResult || r.Text != "feito" {
+		t.Errorf("a 3ª chamada deveria ter o resultado normal: %+v", r)
+	}
+}
+
+func TestAgent_Run_LoopIgnoresKeyOrderAndSpaces(t *testing.T) {
+	t.Parallel()
+	answers, _ := loopRun(t,
+		[]toolUse{{id: "x", name: "ler", input: json.RawMessage(`{"caminho":"a.go","inicio":1}`)}},
+		[]toolUse{{id: "x", name: "ler", input: json.RawMessage(`{ "inicio": 1, "caminho": "a.go" }`)}},
+		[]toolUse{{id: "x", name: "ler", input: json.RawMessage(`{"inicio":1,"caminho":"a.go"}`)}},
+	)
+	if got := loopWarnings(t, answers[2]); len(got) != 1 {
+		t.Errorf("chaves em outra ordem contam como iguais: avisos = %q", got)
+	}
+}
+
+func TestAgent_Run_LoopCountsCallsOfTheSameRound(t *testing.T) {
+	t.Parallel()
+	read := toolUse{id: "x", name: "ler", input: map[string]any{"caminho": "a.go"}}
+	answers, ran := loopRun(t, []toolUse{read, read}, []toolUse{read})
+	if got := loopWarnings(t, answers[0]); len(got) != 0 {
+		t.Errorf("duas chamadas não avisam: %q", got)
+	}
+	if got := loopWarnings(t, answers[1]); len(got) != 1 || got[0] != loopWarning("ler", 3) {
+		t.Errorf("a 3ª chamada, somando a rodada anterior, avisa: %q", got)
+	}
+	if ran["ler"] != 3 {
+		t.Errorf("rodou %d vezes, quero 3", ran["ler"])
+	}
+}
+
+func TestCallSignature(t *testing.T) {
+	t.Parallel()
+	sig := func(name, input string) string {
+		return callSignature(provider.Block{Type: provider.BlockToolUse, ToolName: name, Input: json.RawMessage(input)})
+	}
+	base := sig("ler", `{"caminho":"a.go","inicio":1}`)
+	for _, input := range []string{
+		`{"inicio":1,"caminho":"a.go"}`,
+		"{ \"caminho\" : \"a.go\",\n  \"inicio\": 1 }",
+	} {
+		if got := sig("ler", input); got != base {
+			t.Errorf("%s deveria ter a mesma assinatura de %s", input, `{"caminho":"a.go","inicio":1}`)
+		}
+	}
+	for _, other := range []string{
+		sig("outra", `{"caminho":"a.go","inicio":1}`),
+		sig("ler", `{"caminho":"a.go","inicio":2}`),
+		sig("ler", `{"caminho":"a.go"}`),
+		sig("ler", `não é json`),
+	} {
+		if other == base {
+			t.Errorf("assinatura diferente esperada: %q", other)
+		}
+	}
+	if sig("ler", `não é json`) != sig("ler", `não é json`) {
+		t.Error("argumento inválido repetido deveria ter a mesma assinatura")
+	}
+}
+
+func TestAgent_Run_DifferentCallResetsTheLoop(t *testing.T) {
+	t.Parallel()
+	read := call("ler", map[string]any{"caminho": "a.go"})
+	answers, _ := loopRun(t,
+		read, read,
+		call("ler", map[string]any{"caminho": "b.go"}),
+		read, read,
+		call("outra", map[string]any{"caminho": "a.go"}),
+		read,
+	)
+	for i, msg := range answers {
+		if got := loopWarnings(t, msg); len(got) != 0 {
+			t.Errorf("rodada %d: uma chamada diferente no meio zera a contagem: %q", i+1, got)
+		}
+	}
+}
+
+func TestAgent_Run_WaitingForThreadsIsNotALoop(t *testing.T) {
+	t.Parallel()
+	wait := call(waitThreadsTool, map[string]any{"timeout_segundos": 30})
+	answers, ran := loopRun(t, wait, wait, wait, wait)
+	for i, msg := range answers {
+		if got := loopWarnings(t, msg); len(got) != 0 {
+			t.Errorf("rodada %d: aguardar_threads repetida não avisa: %q", i+1, got)
+		}
+	}
+	if ran[waitThreadsTool] != 4 {
+		t.Errorf("rodou %d vezes, quero 4", ran[waitThreadsTool])
+	}
+}
+
+func TestAgent_Run_LoopCountStartsAgainEachRun(t *testing.T) {
+	t.Parallel()
+	read := use(toolUse{id: "x", name: "ler", input: map[string]any{"caminho": "a.go"}})
+	h := newHarness(t, Settings{}, func(n int, _ provider.Request) (*provider.Response, error) {
+		// Two calls per run, then the answer.
+		if n%3 == 2 {
+			return say("pronto"), nil
+		}
+		return read, nil
+	}, simpleTool("ler", false, func(context.Context) tool.Result { return tool.OK("feito") }))
+	for range 2 {
+		if _, err := h.agent.Run(context.Background(), "vai"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range h.provider.count() {
+		if text := lastMessage(h.provider.request(i)); strings.Contains(text, "mesmos argumentos") {
+			t.Errorf("pedido %d: a contagem zera a cada mensagem nova: %q", i, text)
+		}
 	}
 }
 
