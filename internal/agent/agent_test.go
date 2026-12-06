@@ -308,6 +308,27 @@ func TestAgent_Run_ShowsTheProvidersWebSearch(t *testing.T) {
 	}
 }
 
+func TestAgent_Run_ProvidersWebSearchFailsWithTheAnswer(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, Settings{}, func(_ int, req provider.Request) (*provider.Response, error) {
+		req.OnWebSearch(json.RawMessage(`{"query":"go 1.27"}`))
+		return nil, errors.New("rede caiu")
+	})
+	h.agent.hooks.OnToolCall = func(string, tool.Call) {}
+	var failed int
+	h.agent.hooks.OnToolResult = func(_ string, _ tool.Call, res tool.Result) {
+		if res.IsError {
+			failed++
+		}
+	}
+	if _, err := h.agent.Run(context.Background(), "pesquise"); err == nil {
+		t.Fatal("o erro do provedor some")
+	}
+	if failed != 1 {
+		t.Errorf("a pesquisa termina como falha quando a resposta não chega: %d", failed)
+	}
+}
+
 func TestAgent_Run_StopsAtMaxIterations(t *testing.T) {
 	t.Parallel()
 	echo := simpleTool("eco", false, func(context.Context) tool.Result { return tool.OK("de novo") })

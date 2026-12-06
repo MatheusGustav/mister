@@ -438,10 +438,12 @@ func (a *Agent) complete(ctx context.Context) (*provider.Response, error) {
 		}
 	}
 	resp, err := a.provider.Complete(ctx, req)
-	if err == nil {
-		for _, call := range searches {
-			a.hooks.OnToolResult(a.set.ID, call, tool.Result{Content: "pesquisa feita pelo provedor"})
-		}
+	res := tool.Result{Content: "pesquisa feita pelo provedor"}
+	if err != nil {
+		res = tool.Result{Content: "a resposta não chegou: " + err.Error(), IsError: true}
+	}
+	for _, call := range searches {
+		a.hooks.OnToolResult(a.set.ID, call, res)
 	}
 	return resp, err
 }

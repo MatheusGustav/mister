@@ -234,6 +234,41 @@ func TestRuntime_EnqueueAtOnceTakesTheThreadOnce(t *testing.T) {
 	}
 }
 
+func TestRuntime_StopWhileTheLineMoves(t *testing.T) {
+	t.Parallel()
+	var (
+		ran  atomic.Int32
+		mu   sync.Mutex
+		seen []string
+	)
+	s := newSession(t, testConfig(),
+		lineHost(delegate("parado", "nunca rode"), &seen, &mu, func(string) bool { return true }, nil),
+		func(int, provider.Request) (*provider.Response, error) {
+			ran.Add(1)
+			return say("rodei"), nil
+		})
+	// The user stops the thread while the line checks the memory for it.
+	s.rt.opts.RoomForThread = func(uint64) error {
+		s.rt.StopThread("parado")
+		return nil
+	}
+	if _, err := s.rt.Send(context.Background(), "vai"); err != nil {
+		t.Fatal(err)
+	}
+	waitStatus(t, s.rt, "parado", StatusInterrupted)
+	if full, size := s.rt.queueFull(); full || size != 0 {
+		t.Errorf("a fila ficou com %d", size)
+	}
+	if n := ran.Load(); n != 0 {
+		t.Errorf("o thread parado na fila rodou %d vezes", n)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if all := strings.Join(seen, "\n"); strings.Contains(all, "quebrou") {
+		t.Errorf("a fila quebrou ao perder o thread:\n%s", all)
+	}
+}
+
 func TestRuntime_BrokenBookkeepingFreesThePlace(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig()

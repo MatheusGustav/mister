@@ -91,7 +91,9 @@ func (rt *Runtime) StopThread(id string) bool {
 		default:
 		}
 		if err := rt.saveMeta(); err != nil && rt.opts.Hooks.OnNotice != nil {
-			rt.opts.Hooks.OnNotice(id, "não consegui gravar a sessão: "+err.Error())
+			// The screen calls this from its own loop, and the hook sends to
+			// that loop: from here it would wait for itself.
+			go rt.opts.Hooks.OnNotice(id, "não consegui gravar a sessão: "+err.Error())
 		}
 	}
 	return stopped

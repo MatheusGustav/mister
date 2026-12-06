@@ -29,7 +29,7 @@ func (a *Agent) needsCompaction() bool {
 func (a *Agent) compact(ctx context.Context, resume bool) error {
 	history := a.snapshot()
 	req := a.request(append(history, provider.UserText(compactPrompt)))
-	req.OnText = nil
+	req.OnText, req.OnWebSearch = nil, nil
 	resp, err := a.provider.Complete(ctx, req)
 	if err != nil {
 		return fmt.Errorf("pedindo o resumo: %w", err)

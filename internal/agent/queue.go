@@ -114,17 +114,27 @@ func (rt *Runtime) pump() {
 		var (
 			ctx           context.Context
 			header, input string
+			moved         bool
 		)
 		rt.locked(func() {
+			// StopThread may have taken it out of line while memory was checked.
+			if moved = len(rt.queue) == 0 || rt.queue[0] != next.meta.ID || next.meta.Status != StatusQueued; moved {
+				return
+			}
 			rt.queue = rt.queue[1:]
-			// Running from here, so enqueue refuses it before start runs.
+			// Running from here, so enqueue refuses it before start runs; the
+			// cancel of an earlier run must not pass for this one's.
 			next.meta.Status = StatusRunning
+			next.cancel = nil
 			ctx, input = next.queuedCtx, next.meta.Pending
 			next.queuedCtx = nil
 			if fresh {
 				header = threadHeader(next.meta, rt.opts.Project, rt.opts.Now())
 			}
 		})
+		if moved {
+			continue
+		}
 		rt.start(ctx, next, header, input)
 	}
 }
