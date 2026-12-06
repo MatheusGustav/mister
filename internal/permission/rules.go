@@ -78,6 +78,11 @@ func DefaultRules() []Rule {
 			cmd:    func(c command) bool { return inSet(c.prog(), "sudo", "doas", "su", "pkexec", "run0") },
 		},
 		{
+			Name:   "comando montado pelo shell",
+			Reason: "o nome do programa só aparece quando o shell roda, e a regra não sabe o que ele faz",
+			cmd:    func(c command) bool { return len(c.args) > 0 && strings.ContainsAny(c.args[0], "$`") },
+		},
+		{
 			Name:   "apagar fora da pasta",
 			Reason: "apaga arquivos fora da pasta de trabalho, ou a pasta inteira, sem lixeira",
 			cmd:    rmOutside,
@@ -119,8 +124,8 @@ func DefaultRules() []Rule {
 		},
 		{
 			Name:   "escrever fora da pasta",
-			Reason: "sobrescreve um arquivo fora da pasta de trabalho",
-			cmd:    redirectOutside,
+			Reason: "sobrescreve, move ou edita arquivos fora da pasta de trabalho",
+			cmd:    func(c command) bool { return redirectOutside(c) || changeOutside(c) },
 		},
 		{
 			Name:   "apagar dados de banco",
@@ -206,6 +211,21 @@ func locate(c command, target string) where {
 	if strings.ContainsAny(target, "$`") {
 		return unknown
 	}
+	if strings.Contains(target, "{") {
+		words, ok := braces(target)
+		if !ok {
+			return unknown
+		}
+		if len(words) > 1 || words[0] != target {
+			worst := inside
+			for _, w := range words {
+				if l := locate(c, w); rank(l) > rank(worst) {
+					worst = l
+				}
+			}
+			return worst
+		}
+	}
 	var path string
 	switch {
 	case target == "~" || strings.HasPrefix(target, "~/"):
@@ -242,6 +262,87 @@ func locate(c command, target string) where {
 		return inside
 	}
 	return outside
+}
+
+// rank orders the places from the safest: a path outside is worse than one
+// only the shell knows, which is worse than the whole folder.
+func rank(w where) int {
+	switch w {
+	case whole:
+		return 1
+	case unknown:
+		return 2
+	case outside:
+		return 3
+	}
+	return 0
+}
+
+// braceLimit caps how many words a brace expansion may make.
+const braceLimit = 64
+
+// braces expands {a,b} in a word the way the shell does, and puts the start
+// of a {x..y} range in its place: the range only changes a name, never the
+// folder. ok is false when the expansion passes braceLimit words.
+func braces(word string) (words []string, ok bool) {
+	words = []string{word}
+	for i := 0; i < len(words); {
+		w := words[i]
+		open, end, parts := braceGroup(w)
+		if open < 0 {
+			i++
+			continue
+		}
+		expanded := make([]string, 0, len(parts))
+		for _, p := range parts {
+			expanded = append(expanded, w[:open]+p+w[end+1:])
+		}
+		words = append(words[:i], append(expanded, words[i+1:]...)...)
+		if len(words) > braceLimit {
+			return nil, false
+		}
+	}
+	return words, true
+}
+
+// braceGroup finds the first {...} of w the shell expands: with a comma at
+// its own level, or a range. It returns where it opens and closes and what
+// it turns into; open is -1 when there is none.
+func braceGroup(w string) (open, end int, parts []string) {
+	for open = strings.IndexByte(w, '{'); open >= 0; {
+		depth, last := 0, open+1
+		parts = nil
+		for i := open; i < len(w); i++ {
+			switch w[i] {
+			case '{':
+				depth++
+			case ',':
+				if depth == 1 {
+					parts = append(parts, w[last:i])
+					last = i + 1
+				}
+			case '}':
+				depth--
+				if depth > 0 {
+					continue
+				}
+				inner := w[open+1 : i]
+				if parts != nil {
+					return open, i, append(parts, w[last:i])
+				}
+				if from, _, isRange := strings.Cut(inner, ".."); isRange && from != "" && !strings.ContainsAny(inner, "{}/") {
+					return open, i, []string{from}
+				}
+				i = len(w)
+			}
+		}
+		next := strings.IndexByte(w[open+1:], '{')
+		if next < 0 {
+			break
+		}
+		open += next + 1
+	}
+	return -1, -1, nil
 }
 
 // rmOutside: rm that reaches outside the work folder or a path only the
@@ -338,9 +439,9 @@ func gitDiscard(c command) bool {
 	case "clean":
 		return hasFlag(args, "f", "--force")
 	case "checkout":
-		return hasFlag(args, "f", "--force", "--pathspec-from-file") || checkoutPaths(c, args)
+		return hasFlag(args, "fB", "--force", "--pathspec-from-file") || checkoutPaths(c, args)
 	case "switch":
-		return hasFlag(args, "f", "--force", "--discard-changes")
+		return hasFlag(args, "fC", "--force", "--discard-changes", "--force-create")
 	case "restore":
 		staged := hasFlag(args, "S", "--staged")
 		worktree := hasFlag(args, "W", "--worktree")
@@ -349,7 +450,7 @@ func gitDiscard(c command) bool {
 		ops := operands(args)
 		return len(ops) > 0 && inSet(ops[0], "drop", "clear")
 	case "branch":
-		return hasFlag(args, "D", "") || (hasFlag(args, "d", "--delete") && hasFlag(args, "f", "--force"))
+		return hasFlag(args, "DMCf", "--force")
 	case "reflog":
 		ops := operands(args)
 		return len(ops) > 0 && inSet(ops[0], "expire", "delete")
@@ -491,31 +592,167 @@ func onlyOf(s, set string) bool {
 }
 
 // redirectOutside: > or >> to a file outside the work folder, or to a path
-// only the shell knows. /tmp and the usual devices are fine: logs and
-// servers' output go there.
+// only the shell knows. The usual devices are fine.
 func redirectOutside(c command) bool {
 	for _, t := range c.redirects {
 		if inSet(t, "/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty") || strings.HasPrefix(t, "&") {
 			continue
 		}
-		if strings.HasPrefix(filepath.Clean(t), "/tmp/") || strings.HasPrefix(filepath.Clean(t), os.TempDir()+"/") {
-			continue
-		}
-		if w := locate(c, t); w == outside || w == unknown {
+		if writesOutside(c, t) {
 			return true
 		}
 	}
 	if c.prog() == "tee" {
 		for _, t := range operands(c.args[1:]) {
-			if strings.HasPrefix(filepath.Clean(t), "/tmp/") {
-				continue
-			}
-			if w := locate(c, t); w == outside || w == unknown {
+			if writesOutside(c, t) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// writesOutside: changing t touches something outside the work folder, or a
+// path only the shell knows. /tmp is fine: logs and servers' output go there.
+func writesOutside(c command, t string) bool {
+	clean := filepath.Clean(t)
+	for _, tmp := range []string{"/tmp", filepath.Clean(os.TempDir())} {
+		if clean == tmp || strings.HasPrefix(clean, tmp+"/") {
+			return false
+		}
+	}
+	w := locate(c, t)
+	return w == outside || w == unknown
+}
+
+// changeOutside: copying over, moving or editing files outside the work
+// folder: the destination of cp, install and ln; every file of mv, truncate
+// and sed -i; the destination of rsync with --delete.
+func changeOutside(c command) bool {
+	args := c.args[1:]
+	anyOutside := func(files []string) bool {
+		for _, f := range files {
+			if writesOutside(c, f) {
+				return true
+			}
+		}
+		return false
+	}
+	switch c.prog() {
+	case "cp", "install", "ln":
+		if dir, ok := optionArg(args, "-t", "--target-directory"); ok {
+			return writesOutside(c, dir)
+		}
+		ops := operandsWithout(args, "-S", "--suffix", "-m", "--mode", "-o", "--owner", "-g", "--group")
+		return len(ops) > 1 && writesOutside(c, ops[len(ops)-1])
+	case "mv":
+		return anyOutside(operandsWithout(args, "-t", "--target-directory", "-S", "--suffix"))
+	case "truncate":
+		return anyOutside(operandsWithout(args, "-s", "--size", "-r", "--reference"))
+	case "sed":
+		if !sedInPlace(args) {
+			return false
+		}
+		files := operandsWithout(args, "-e", "--expression", "-f", "--file", "-l", "--line-length")
+		if _, ok := optionArg(args, "-e", "--expression", "-f", "--file"); !ok && len(files) > 0 {
+			files = files[1:]
+		}
+		return anyOutside(files)
+	case "rsync":
+		deletes, moves := false, false
+		for _, a := range args {
+			deletes = deletes || a == "--del" || strings.HasPrefix(a, "--delete")
+			moves = moves || a == "--remove-source-files"
+		}
+		ops := operandsWithout(args, rsyncValues...)
+		if len(ops) < 2 {
+			return false
+		}
+		dest := ops[len(ops)-1]
+		if deletes && (remote(dest) || writesOutside(c, dest)) {
+			return true
+		}
+		return moves && anyOutside(ops[:len(ops)-1])
+	}
+	return false
+}
+
+var rsyncValues = []string{"-e", "--rsh", "-f", "--filter", "--exclude", "--include", "--exclude-from", "--include-from",
+	"--files-from", "--log-file", "--rsync-path", "-T", "--temp-dir", "--backup-dir", "--partial-dir", "--chmod", "--chown",
+	"-B", "--block-size", "--bwlimit", "--timeout", "--port", "--password-file", "--compare-dest", "--copy-dest",
+	"--link-dest", "--max-size", "--min-size", "--out-format", "--suffix", "--info", "--debug"}
+
+// remote says an rsync path is on another machine: host:path or rsync://.
+func remote(path string) bool {
+	if strings.HasPrefix(path, "rsync://") {
+		return true
+	}
+	colon := strings.IndexByte(path, ':')
+	return colon > 0 && !strings.Contains(path[:colon], "/")
+}
+
+// sedInPlace says sed edits the files themselves: -i, -i.bak, -Ei or
+// --in-place.
+func sedInPlace(args []string) bool {
+	for _, a := range args {
+		switch {
+		case a == "--":
+			return false
+		case strings.HasPrefix(a, "--in-place"):
+			return true
+		case strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--"):
+			letters, _, _ := strings.Cut(a[1:], ".")
+			if strings.ContainsRune(letters, 'i') {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// optionArg returns the value of the first of the options given, written
+// apart (-t dir) or together (-tdir, --target-directory=dir).
+func optionArg(args []string, names ...string) (string, bool) {
+	for i, a := range args {
+		if a == "--" {
+			break
+		}
+		if !strings.HasPrefix(a, "-") {
+			continue
+		}
+		opt, value, joined := optionValue(a)
+		if !inSet(opt, names...) {
+			continue
+		}
+		if joined {
+			return value, true
+		}
+		if i+1 < len(args) {
+			return args[i+1], true
+		}
+	}
+	return "", false
+}
+
+// operandsWithout are the operands, skipping the word after each option of
+// valued that takes it apart.
+func operandsWithout(args []string, valued ...string) []string {
+	var out []string
+	ended := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case ended || a == "-" || !strings.HasPrefix(a, "-"):
+			out = append(out, a)
+		case a == "--":
+			ended = true
+		default:
+			if opt, _, joined := optionValue(a); !joined && inSet(opt, valued...) {
+				i++
+			}
+		}
+	}
+	return out
 }
 
 func publishes(c command) bool {
@@ -593,10 +830,15 @@ var wrapperValues = map[string][]string{
 	"flock":   {"-w", "--wait", "--timeout", "-E", "--conflict-exit-code", "-c", "--command"},
 }
 
+// fromStdin stands for the words xargs adds from its input: only the run
+// knows them, so the rules take them as a path only the shell knows.
+const fromStdin = "$(xargs)"
+
 // unwrap drops leading variable assignments and wrapper programs with their
 // options, so "FOO=1 timeout 5 rm -rf /" is seen as "rm -rf /". It also
 // returns the folder the command runs in, which env -C changes.
 func unwrap(args []string, cwd string) ([]string, string) {
+	stdin := false
 	for len(args) > 0 {
 		a := args[0]
 		if eq := strings.IndexByte(a, '='); eq > 0 && !strings.HasPrefix(a, "-") && isName(a[:eq]) {
@@ -605,8 +847,12 @@ func unwrap(args []string, cwd string) ([]string, string) {
 		}
 		prog := filepath.Base(a)
 		if !wrappers[prog] {
+			if stdin {
+				args = append(args[:len(args):len(args)], fromStdin)
+			}
 			return args, cwd
 		}
+		stdin = stdin || prog == "xargs"
 		args = args[1:]
 		direct := false
 		for len(args) > 0 && strings.HasPrefix(args[0], "-") {

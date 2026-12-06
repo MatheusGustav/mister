@@ -85,8 +85,7 @@ func NewGate(rules []Rule) *Gate {
 	return &Gate{rules: rules, turn: make(chan struct{}, 1)}
 }
 
-func (g *Gate) Mode() Mode     { return Mode(g.mode.Load()) }
-func (g *Gate) SetMode(m Mode) { g.mode.Store(int32(m)) }
+func (g *Gate) Mode() Mode { return Mode(g.mode.Load()) }
 
 // Toggle switches between automatic and ask, and returns the new mode.
 func (g *Gate) Toggle() Mode {
