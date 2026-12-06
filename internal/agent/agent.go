@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 
@@ -120,6 +122,16 @@ type Agent struct {
 	mu      sync.Mutex
 	history []provider.Message
 	stats   Stats
+	// unsent marks the user's last message while nothing answers it yet,
+	// for TakeBack.
+	unsent *unsent
+	// carry are the notices of a message taken back: they go with the next one.
+	carry []provider.Block
+}
+
+type unsent struct {
+	at        int
+	delivered map[string]bool
 }
 
 type Deps struct {
@@ -278,7 +290,12 @@ func (a *Agent) runWith(ctx context.Context, header, input string) (string, erro
 		blocks = append(blocks, provider.Block{Type: provider.BlockText, Text: header + "\n\n"})
 	}
 	blocks = append(blocks, provider.Block{Type: provider.BlockText, Text: input})
+	mark := unsent{delivered: maps.Clone(a.delivered)}
 	blocks = append(blocks, a.remember(ctx, input)...)
+	a.locked(func() {
+		mark.at = len(a.history)
+		a.unsent = &mark
+	})
 	if err := a.appendUser(blocks); err != nil {
 		return "", err
 	}
@@ -513,12 +530,62 @@ func (a *Agent) parallel(name string) bool {
 // appendUser adds a user message, with whatever happened outside the turn
 // attached after its blocks.
 func (a *Agent) appendUser(blocks []provider.Block) error {
+	a.locked(func() {
+		blocks = append(blocks, a.carry...)
+		a.carry = nil
+	})
 	if a.notices != nil {
 		for _, n := range a.notices() {
-			blocks = append(blocks, provider.Block{Type: provider.BlockText, Text: "[aviso] " + n})
+			blocks = append(blocks, provider.Block{Type: provider.BlockText, Text: noticePrefix + n})
 		}
 	}
 	return a.append(provider.Message{Role: provider.RoleUser, Blocks: blocks})
+}
+
+const noticePrefix = "[aviso] "
+
+// TakeBack removes the user's last message while nothing of the model answers
+// it in the history, as if it had not been sent: the turn was stopped before
+// the first word. The notices that went with it go with the next message, and
+// the notes it brought may come again. Call it only between turns.
+func (a *Agent) TakeBack() (bool, error) {
+	var (
+		mark *unsent
+		kept []provider.Message
+	)
+	a.locked(func() {
+		mark, a.unsent = a.unsent, nil
+		if mark == nil || mark.at >= len(a.history) {
+			mark = nil
+			return
+		}
+		for _, msg := range a.history[mark.at:] {
+			if msg.Role != provider.RoleUser {
+				mark = nil
+				return
+			}
+		}
+		for _, msg := range a.history[mark.at:] {
+			for _, b := range msg.Blocks {
+				if b.Type == provider.BlockText && strings.HasPrefix(b.Text, noticePrefix) {
+					a.carry = append(a.carry, b)
+				}
+			}
+		}
+		a.history = slices.Clip(a.history[:mark.at])
+		a.refreshSizeLocked()
+		kept = append([]provider.Message(nil), a.history...)
+	})
+	if mark == nil {
+		return false, nil
+	}
+	a.delivered = mark.delivered
+	if a.journal != nil {
+		if err := a.journal.Reset(kept); err != nil {
+			return true, fmt.Errorf("agente %s: %w", a.set.ID, err)
+		}
+	}
+	return true, nil
 }
 
 func (a *Agent) append(msg provider.Message) error {

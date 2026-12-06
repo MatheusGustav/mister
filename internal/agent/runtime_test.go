@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -1066,5 +1067,35 @@ func TestRuntime_HostIsToldAboutAQuestionAskedMeanwhile(t *testing.T) {
 	}
 	if notices != 1 {
 		t.Errorf("o host deveria ser avisado uma vez da pergunta, foi %d", notices)
+	}
+}
+
+func TestRuntime_TakeBackOfTheFirstMessageSendsThePreambleAgain(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	s := newSession(t, testConfig(),
+		func(n int, _ provider.Request) (*provider.Response, error) {
+			if n == 0 {
+				cancel()
+				return nil, ctx.Err()
+			}
+			return say("ok"), nil
+		}, nil)
+
+	if _, err := s.rt.Send(ctx, "primeira"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("erro = %v, quero context.Canceled", err)
+	}
+	if ok, err := s.rt.TakeBack(); !ok || err != nil {
+		t.Fatalf("TakeBack = %v, %v", ok, err)
+	}
+	if _, err := s.rt.Send(context.Background(), "de novo"); err != nil {
+		t.Fatal(err)
+	}
+	sent := s.provider.request(1).Messages
+	if len(sent) != 1 || !strings.Contains(sent[0].Text(), s.rt.host.set.Preamble) || !strings.Contains(sent[0].Text(), "de novo") {
+		t.Errorf("a mensagem seguinte deveria ir sozinha e com o preâmbulo: %+v", sent)
+	}
+	if strings.Contains(sent[0].Text(), "primeira") {
+		t.Error("a mensagem tirada não pode ir ao modelo")
 	}
 }

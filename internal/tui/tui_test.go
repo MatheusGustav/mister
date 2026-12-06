@@ -200,6 +200,11 @@ func (fakeProvider) Complete(_ context.Context, req provider.Request) (*provider
 
 func testModel(t *testing.T) *Model {
 	t.Helper()
+	return testModelWith(t, fakeProvider{})
+}
+
+func testModelWith(t *testing.T, prov provider.Provider) *Model {
+	t.Helper()
 	dir := t.TempDir()
 	roles, err := role.Load()
 	if err != nil {
@@ -207,7 +212,7 @@ func testModel(t *testing.T) *Model {
 	}
 	rt, err := agent.NewRuntime(context.Background(), agent.Options{
 		Config:   config.Default(),
-		Provider: fakeProvider{},
+		Provider: prov,
 		Registry: tool.NewRegistry(),
 		Roles:    roles,
 		Store:    agent.OpenStore(t.TempDir(), "s1"),
@@ -234,6 +239,8 @@ func testModel(t *testing.T) *Model {
 		Sessions:   func() ([]agent.SessionMeta, error) { return nil, nil },
 		ConfigFile: "/tmp/config.json",
 	})
+	// The tests never touch the clipboard of the machine.
+	m.copyText = func(string) tea.Cmd { return nil }
 	return m
 }
 
@@ -673,5 +680,179 @@ func TestMosaicAndThread(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("faltou %q na thread:\n%s", want, got)
 		}
+	}
+}
+
+// slowProvider holds the answer until the turn is stopped.
+type slowProvider struct{ fakeProvider }
+
+func (slowProvider) Complete(ctx context.Context, _ provider.Request) (*provider.Response, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// startTurn sends text and runs the turn away from the test, as the program
+// would; the returned channel brings the end of the turn.
+func startTurn(t *testing.T, m *Model, text string) chan tea.Msg {
+	t.Helper()
+	typeText(m, text)
+	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !m.working || cmd == nil {
+		t.Fatal("enter manda ao host")
+	}
+	done := make(chan tea.Msg, 1)
+	go func() { done <- cmd() }()
+	return done
+}
+
+func TestEscBeforeTheAnswerGivesTheMessageBack(t *testing.T) {
+	m := testModelWith(t, slowProvider{})
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	done := startTurn(t, m, "arrume o login")
+	typeText(m, "e o cadastro")
+	press(m, "esc")
+	m.Update(<-done)
+
+	if got := m.ed.Value(); got != "arrume o login\ne o cadastro" {
+		t.Errorf("campo = %q; a mensagem volta acima do que foi escrito depois", got)
+	}
+	if n := len(m.conv(agent.HostID).entries); n != 0 {
+		t.Errorf("a conversa ficou com %d blocos; a mensagem sai dela", n)
+	}
+	if got := checkScreen(t, m, "depois de tirar a mensagem"); strings.Contains(got, "interrompido") {
+		t.Errorf("nada foi interrompido aos olhos do usuário:\n%s", got)
+	}
+	if n := m.opts.Runtime.Host().Stats().Messages; n != 0 {
+		t.Errorf("o host ficou com %d mensagens", n)
+	}
+}
+
+func TestEscAfterTheFirstWordOnlyStops(t *testing.T) {
+	m := testModelWith(t, slowProvider{})
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	done := startTurn(t, m, "arrume o login")
+	m.Update(textMsg{agent: agent.HostID, delta: "Vou olhar"})
+	press(m, "esc")
+	m.Update(<-done)
+
+	if !m.ed.Empty() {
+		t.Errorf("campo = %q; depois da resposta começar, o esc só para", m.ed.Value())
+	}
+	got := checkScreen(t, m, "depois de parar")
+	if !strings.Contains(got, "arrume o login") || !strings.Contains(got, "interrompido") {
+		t.Errorf("a mensagem fica e o turno aparece interrompido:\n%s", got)
+	}
+}
+
+// drag selects from one cell to another with the mouse and lets go.
+func drag(m *Model, x0, y0, x1, y1 int) tea.Cmd {
+	m.View()
+	m.Update(tea.MouseClickMsg{X: x0, Y: y0, Button: tea.MouseLeft})
+	m.Update(tea.MouseMotionMsg{X: x1, Y: y1, Button: tea.MouseLeft})
+	_, cmd := m.Update(tea.MouseReleaseMsg{X: x1, Y: y1, Button: tea.MouseLeft})
+	return cmd
+}
+
+// find is the cell where text starts on the screen.
+func find(t *testing.T, m *Model, text string) (int, int) {
+	t.Helper()
+	for y, l := range strings.Split(ansi.Strip(m.render()), "\n") {
+		if i := strings.Index(l, text); i >= 0 {
+			return ansi.StringWidth(l[:i]), y
+		}
+	}
+	t.Fatalf("%q não está na tela", text)
+	return 0, 0
+}
+
+func TestSelectingCopiesAndBackspaceDeletesInTheField(t *testing.T) {
+	m := testModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	var copied []string
+	m.copyText = func(s string) tea.Cmd {
+		copied = append(copied, s)
+		return nil
+	}
+	typeText(m, "conserte o botão azul")
+	x, y := find(t, m, "botão azul")
+	drag(m, x, y, x+len([]rune("botão azul"))-1, y)
+	if len(copied) != 1 || copied[0] != "botão azul" {
+		t.Fatalf("copiado = %q, quero o trecho selecionado", copied)
+	}
+	if got := ansi.Strip(m.View().Content); !strings.Contains(got, "botão azul") {
+		t.Errorf("a seleção não pode mudar o texto da tela:\n%s", got)
+	}
+	press(m, "backspace")
+	if got := m.ed.Value(); got != "conserte o " {
+		t.Errorf("campo = %q; o backspace apaga só o selecionado", got)
+	}
+
+	// Selected all, from the mark of the field past the end of the text.
+	typeText(m, "x")
+	_, y = find(t, m, "conserte")
+	drag(m, 0, y, m.w-1, y)
+	if got := copied[len(copied)-1]; got != "conserte o x" {
+		t.Errorf("copiado = %q, quero o texto todo do campo", got)
+	}
+	press(m, "backspace")
+	if !m.ed.Empty() {
+		t.Errorf("campo = %q; selecionado tudo, o backspace apaga tudo", m.ed.Value())
+	}
+
+	// A key clears the selection: the next backspace is a backspace.
+	typeText(m, "abc")
+	x, y = find(t, m, "abc")
+	drag(m, x, y, x+1, y)
+	press(m, "c")
+	press(m, "backspace")
+	if got := m.ed.Value(); got != "abc" {
+		t.Errorf("campo = %q; a tecla depois da seleção desfaz a seleção", got)
+	}
+}
+
+func TestSelectingTheConversationCopiesItsText(t *testing.T) {
+	m := testModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	typeText(m, "primeira linha")
+	press(m, "shift+enter")
+	typeText(m, "segunda linha")
+	settle(m, press(m, "enter"))
+	var copied string
+	m.copyText = func(s string) tea.Cmd {
+		copied = s
+		return nil
+	}
+	x0, y0 := find(t, m, "primeira")
+	x1, y1 := find(t, m, "segunda linha")
+	drag(m, x0, y0, x1+len("segunda linha")-1, y1)
+	if copied != "primeira linha\nsegunda linha" {
+		t.Errorf("copiado = %q, quero o texto sem as margens", copied)
+	}
+}
+
+func TestCtrlVPastesTheLastCopy(t *testing.T) {
+	t.Setenv("WAYLAND_DISPLAY", "")
+	m := testModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	typeText(m, "porta 5434")
+	x, y := find(t, m, "5434")
+	drag(m, x, y, x+3, y)
+	press(m, "ctrl+e")
+	typeText(m, " e ")
+	settle(m, press(m, "ctrl+v"))
+	if got := m.ed.Value(); got != "porta 5434 e 5434" {
+		t.Errorf("campo = %q; ctrl+v cola o último texto copiado", got)
+	}
+}
+
+func TestFirstWordAfterTheEscKeepsTheMessage(t *testing.T) {
+	m := testModelWith(t, slowProvider{})
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	done := startTurn(t, m, "arrume o login")
+	press(m, "esc")
+	m.Update(textMsg{agent: agent.HostID, delta: "Vou"})
+	m.Update(<-done)
+	if !m.ed.Empty() || len(m.conv(agent.HostID).entries) == 0 {
+		t.Errorf("a palavra chegou antes do fim do turno: a mensagem fica (campo %q)", m.ed.Value())
 	}
 }

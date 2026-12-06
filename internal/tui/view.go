@@ -18,8 +18,14 @@ const (
 )
 
 func (m *Model) View() tea.View {
-	v := tea.NewView(m.render())
+	screen := m.render()
+	m.frame = strings.Split(screen, "\n")
+	if m.sel.on && !plain {
+		screen = m.highlight()
+	}
+	v := tea.NewView(screen)
 	v.AltScreen = true
+	v.MouseMode = tea.MouseModeCellMotion
 	v.WindowTitle = "mister · " + homeShort(m.opts.Project)
 	if !plain {
 		v.BackgroundColor = colorOf(palette.chao)
@@ -28,6 +34,7 @@ func (m *Model) View() tea.View {
 }
 
 func (m *Model) render() string {
+	m.fieldAt = fieldPlace{}
 	if m.quitting {
 		return ""
 	}
@@ -102,6 +109,7 @@ func (m *Model) render() string {
 	out = append(out, body...)
 	out = append(out, over...)
 	out = append(out, work...)
+	m.fieldAt.top, m.fieldAt.bottom = len(out), len(out)+len(field)-1
 	out = append(out, field...)
 	out = append(out, foot...)
 	return strings.Join(fit(out, h, w), "\n")
@@ -173,6 +181,8 @@ func (m *Model) viewField() []string {
 		start = min(max(cur-fieldMax+1, 0), len(rows)-fieldMax)
 	}
 	focus := !(m.screen == scrMemoria && !m.mem.editing)
+	// The text starts after the margin, the padding and the mark of the field.
+	m.fieldAt = fieldPlace{x: 2 + 2 + 2, rows: rows, first: start, n: min(start+fieldMax, len(rows)) - start, shown: !m.ed.Empty()}
 	var out []row
 	for i := start; i < min(start+fieldMax, len(rows)); i++ {
 		prefix := sg("  ", style{})
@@ -583,9 +593,10 @@ var helpGroups = []struct {
 	keys  [][2]string
 }{
 	{"Conversa", [][2]string{
-		{"enter", "envia"}, {"shift+enter · ctrl+j", "nova linha (ou \\ e enter)"}, {"esc", "para o host; de novo, as threads"},
+		{"enter", "envia"}, {"shift+enter · ctrl+j", "nova linha (ou \\ e enter)"}, {"esc", "para o host; antes da resposta, devolve a mensagem"},
 		{"esc esc", "volta à mensagem anterior"}, {"↑ ↓", "histórico do que foi escrito"}, {"ctrl+r", "busca no histórico"},
 		{"pgup pgdn · end", "rola a conversa · volta ao fim"}, {"ctrl+o", "abre os cartões de ferramentas"},
+		{"mouse · ctrl+v", "seleciona e copia · cola"},
 		{"ctrl+c", "limpa o campo; de novo, sai"}, {"ctrl+d", "sai (campo vazio)"}, {"ctrl+l", "redesenha a tela"},
 	}},
 	{"No começo da linha", [][2]string{

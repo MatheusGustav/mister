@@ -102,6 +102,28 @@ func (e *editor) newline() {
 	e.col = 0
 }
 
+// between is the text from a to b.
+func (e *editor) between(a, b fieldPos) string {
+	if a.line == b.line {
+		return string(e.lines[a.line][a.col:b.col])
+	}
+	parts := []string{string(e.lines[a.line][a.col:])}
+	for _, l := range e.lines[a.line+1 : b.line] {
+		parts = append(parts, string(l))
+	}
+	parts = append(parts, string(e.lines[b.line][:b.col]))
+	return strings.Join(parts, "\n")
+}
+
+// cut removes the text from a to b and leaves the cursor where it began.
+func (e *editor) cut(a, b fieldPos) {
+	merged := append(append([]rune{}, e.lines[a.line][:a.col]...), e.lines[b.line][b.col:]...)
+	lines := append([][]rune{}, e.lines[:a.line]...)
+	lines = append(lines, merged)
+	e.lines = append(lines, e.lines[b.line+1:]...)
+	e.row, e.col = a.line, a.col
+}
+
 // atFirstLine and atLastLine decide whether ↑ and ↓ walk the history.
 func (e *editor) atFirstLine() bool { return e.row == 0 }
 func (e *editor) atLastLine() bool  { return e.row == len(e.lines)-1 }

@@ -195,12 +195,16 @@ Some na primeira mensagem enviada.
 |---|---|---|
 | Enter | campo | envia |
 | Shift+Enter, Ctrl+J | campo | nova linha. Shift+Enter só funciona em terminais com o protocolo de teclado do Kitty; Ctrl+J funciona em todos. Aceitar também `\` + Enter |
-| Esc | host trabalhando | para o host. Mostra por 2 s "esc de novo para parar as N threads" |
+| Esc | host trabalhando | para o host. Antes da primeira palavra da resposta, tira a mensagem da conversa e devolve o texto ao campo. Mostra por 2 s "esc de novo para parar as N threads" |
 | Esc (de novo, em até 2 s) | threads rodando | para todas as threads |
 | Esc Esc | tudo parado, campo vazio | volta à mensagem anterior para editar |
 | Esc | gaveta, mosaico, memória, ajuda, espiada | fecha e volta |
 | ↑ ↓ | campo | histórico do que foi escrito (quando o cursor está na primeira ou última linha) |
 | Ctrl+R | campo | busca no histórico |
+| Arrastar o mouse | qualquer | seleciona e copia ao soltar |
+| Backspace, Delete | campo com texto selecionado | apaga o selecionado |
+| Ctrl+V, botão do meio | campo | cola o último texto copiado |
+| Roda do mouse | conversa | rola 3 linhas |
 | PgUp PgDn | conversa | rola. Ao rolar para cima, o streaming para de puxar a tela para o fim; End volta ao fim |
 | Ctrl+O | conversa | expande ou recolhe os cartões de ferramentas |
 | Ctrl+L | qualquer | redesenha a tela |
@@ -327,6 +331,15 @@ Tomadas no branch `interface`, sem o dono por perto. Cada uma é fácil de rever
 - `#` e `/lembrar` gravam com autor "você"; o título é feito das 6 primeiras palavras.
 - `!comando` roda `bash -c` na pasta do projeto por até 2 minutos, do mesmo jeito que o terminal do agente (o tempo esgotado derruba também os processos filhos, e a saída tem teto), sem passar pelas regras (quem digitou é o usuário). A saída vai ao host junto com a próxima mensagem.
 - Ctrl+C limpa o campo e, de novo em 2 s, sai, mesmo com o host trabalhando. Parar o host é com Esc.
+- Esc antes da primeira palavra da resposta (texto ou ferramenta) devolve a mensagem: ela sai da tela e do histórico do host, em memória e no disco, e o texto volta ao campo, acima do que foi escrito depois. Os avisos de thread que foram com ela vão com a próxima, e as notas da memória que ela trouxe podem vir de novo. Se a primeira mensagem da sessão volta, a próxima leva de novo o preâmbulo.
+
+**Seleção**
+
+- O Mister cuida do mouse (`MouseModeCellMotion`): a seleção do próprio terminal passa a pedir Shift na maioria dos terminais. Arrastar seleciona como no terminal, linha após linha; ao soltar, copia.
+- Selecionado dentro do campo, copia o texto do campo, sem margem; Backspace ou Delete apagam o trecho. Qualquer outra tecla desfaz a seleção.
+- Fora do campo, copia o que está na tela: sem as meias linhas dos blocos, sem a margem comum às linhas e com no máximo uma linha vazia seguida. Só o que está visível.
+- Cópia e Ctrl+V usam `wl-copy` e `wl-paste` no Wayland. Sem eles, a cópia vai pelo terminal (OSC 52) e o Ctrl+V cola o último texto copiado no próprio Mister.
+- Com `NO_COLOR`, a seleção não aparece na tela, mas copia do mesmo jeito.
 
 **Memória**
 

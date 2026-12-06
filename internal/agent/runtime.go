@@ -220,6 +220,23 @@ func (rt *Runtime) Send(ctx context.Context, input string) (string, error) {
 	return answer, err
 }
 
+// TakeBack removes the user's last message from the host, when the host was
+// stopped before answering it. It reports whether the message was removed.
+func (rt *Runtime) TakeBack() (bool, error) {
+	ok, err := rt.host.TakeBack()
+	if !ok {
+		return false, err
+	}
+	if rt.host.Stats().Messages == 0 {
+		// The preamble went with that first message: the next one takes it.
+		rt.locked(func() { rt.started = false })
+	}
+	if saveErr := rt.saveMeta(); err == nil {
+		err = saveErr
+	}
+	return true, err
+}
+
 // Resume restores the agents of a saved session. Threads that were running
 // when the program stopped come back as interrupted.
 func (rt *Runtime) Resume(meta SessionMeta) error {

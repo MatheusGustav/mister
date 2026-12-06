@@ -405,6 +405,84 @@ func TestAgent_Run_CancelledWhileAnswering(t *testing.T) {
 	}
 }
 
+func TestAgent_TakeBack_RemovesAMessageStoppedBeforeTheAnswer(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	h := newHarness(t, Settings{}, func(n int, _ provider.Request) (*provider.Response, error) {
+		if n == 1 {
+			cancel()
+			return nil, ctx.Err()
+		}
+		return say("ok"), nil
+	})
+	var pending []string
+	h.agent.notices = func() []string {
+		out := pending
+		pending = nil
+		return out
+	}
+	mem := &fakeMemory{notes: map[string]string{"login": "nota do login"}}
+	h.agent.recall = mem.recall
+
+	if _, err := h.agent.Run(context.Background(), "oi"); err != nil {
+		t.Fatal(err)
+	}
+	pending = []string{"o thread x terminou"}
+	if _, err := h.agent.Run(ctx, "arrume o login"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("erro = %v, quero context.Canceled", err)
+	}
+	ok, err := h.agent.TakeBack()
+	if err != nil || !ok {
+		t.Fatalf("TakeBack = %v, %v; quero a mensagem tirada", ok, err)
+	}
+	if got := h.agent.Stats().Messages; got != 2 {
+		t.Errorf("histórico com %d mensagens, quero as 2 da primeira troca", got)
+	}
+	reset := h.journal.resets[len(h.journal.resets)-1]
+	if len(reset) != 2 || reset[0].Text() != "oi" {
+		t.Errorf("o disco deveria ficar só com a primeira troca: %+v", reset)
+	}
+	if again, _ := h.agent.TakeBack(); again {
+		t.Error("a mesma mensagem não sai duas vezes")
+	}
+
+	if _, err := h.agent.Run(context.Background(), "arrume o login"); err != nil {
+		t.Fatal(err)
+	}
+	sent := h.provider.request(2).Messages
+	if len(sent) != 3 {
+		t.Fatalf("a conversa seguinte deveria ter 3 mensagens, veio %d", len(sent))
+	}
+	last := lastMessage(h.provider.request(2))
+	if !strings.Contains(last, "nota do login") || !strings.Contains(last, "[aviso] o thread x terminou") {
+		t.Errorf("a nota e o aviso da mensagem tirada deveriam ir com a seguinte: %q", last)
+	}
+}
+
+func TestAgent_TakeBack_KeepsAMessageAlreadyAnswered(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	blocker := simpleTool("espera", false, func(ctx context.Context) tool.Result {
+		cancel()
+		<-ctx.Done()
+		return tool.Fail("cancelado")
+	})
+	h := newHarness(t, Settings{}, func(int, provider.Request) (*provider.Response, error) {
+		return use(toolUse{id: "x", name: "espera", input: map[string]any{}}), nil
+	}, blocker)
+
+	if _, err := h.agent.Run(ctx, "vai"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("erro = %v, quero context.Canceled", err)
+	}
+	before := h.agent.Stats().Messages
+	if ok, err := h.agent.TakeBack(); ok || err != nil {
+		t.Errorf("TakeBack = %v, %v; o modelo já tinha respondido", ok, err)
+	}
+	if h.agent.Stats().Messages != before {
+		t.Error("o histórico não pode mudar")
+	}
+}
+
 func TestAgent_Run_KeepsThePrefixFixed(t *testing.T) {
 	t.Parallel()
 	echo := simpleTool("eco", false, func(context.Context) tool.Result { return tool.OK("ok") })

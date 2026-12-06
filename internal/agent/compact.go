@@ -61,6 +61,7 @@ func (a *Agent) compact(ctx context.Context, resume bool) error {
 	a.delivered = nil
 	a.locked(func() {
 		a.history = compacted
+		a.unsent = nil
 		a.stats.Compactions++
 		a.stats.ContextTokens = 0
 		a.refreshSizeLocked()

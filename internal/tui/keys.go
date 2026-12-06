@@ -63,6 +63,8 @@ func (m *Model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	case "ctrl+l":
 		return m, tea.ClearScreen
+	case "ctrl+v":
+		return m, m.pasteText()
 	case "ctrl+t":
 		if m.screen == scrMosaico {
 			m.screen = scrConversa
@@ -126,6 +128,7 @@ func (m *Model) escape() {
 	running := m.runningThreads()
 	switch {
 	case m.working:
+		m.takeBack = !m.answered
 		m.stopHost()
 		m.escAt = now
 		if running > 0 {
@@ -174,6 +177,9 @@ func (m *Model) fieldKey(msg tea.KeyPressMsg) tea.Cmd {
 	ed := m.ed
 	if ed.searching && k != "ctrl+r" {
 		ed.SearchEnd()
+	}
+	if (k == "backspace" || k == "delete") && m.cutSelection() {
+		return nil
 	}
 	switch k {
 	case "enter":

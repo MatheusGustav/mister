@@ -79,6 +79,13 @@ type Model struct {
 	working    bool
 	turnStart  time.Time
 	cancelTurn context.CancelFunc
+	// sent is the user's message of the turn and sentNotes the ! outputs that
+	// went with it. answered turns on with the first word of the answer;
+	// before it, Esc takes the message back to the field.
+	sent      *entry
+	sentNotes []string
+	answered  bool
+	takeBack  bool
 
 	// scroll is how many rows the conversation is scrolled up from its end.
 	scroll   int
@@ -120,6 +127,17 @@ type Model struct {
 
 	bannerCols int
 	bannerArt  []string
+
+	// sel is what the mouse picked; frame is the last screen drawn, without
+	// the selection, and fieldAt is where the field's text was on it.
+	sel     selection
+	frame   []string
+	fieldAt fieldPlace
+	// copied is the last text copied, for Ctrl+V when the system clipboard
+	// is out of reach. copyText and pasteText reach it; tests swap them.
+	copied    string
+	copyText  func(string) tea.Cmd
+	pasteText func() tea.Cmd
 }
 
 type activity struct {
@@ -137,6 +155,7 @@ func newModel(ctx context.Context, opts Options) *Model {
 	}
 	m.started = opts.Resumed
 	m.mem.search = newEditor()
+	m.copyText, m.pasteText = m.systemCopy, m.systemPaste
 	if opts.Runtime != nil {
 		m.listThreads = opts.Runtime.Threads
 	}
@@ -175,6 +194,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.w, m.h = msg.Width, msg.Height
+		m.sel = selection{}
 		return m, nil
 	case tickMsg:
 		m.tick++
@@ -189,15 +209,25 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		model, cmd := m.key(msg)
 		m.dropEdit()
+		m.sel = selection{}
 		return model, cmd
 	case tea.PasteMsg:
+		m.sel = selection{}
 		m.paste(msg.Content)
 		return m, nil
+	case tea.MouseMsg:
+		return m, m.mouse(msg)
 	case textMsg:
+		if msg.agent == agent.HostID && msg.delta != "" {
+			m.answered = true
+		}
 		m.conv(msg.agent).text(m.who(msg.agent), plainText(msg.delta))
 		m.bump(msg.agent, len(msg.delta))
 		return m, nil
 	case toolCallMsg:
+		if msg.agent == agent.HostID {
+			m.answered = true
+		}
 		m.conv(msg.agent).toolCall(msg.call, msg.at, m.rootOf(msg.agent))
 		m.bump(msg.agent, 40)
 		return m, nil
@@ -437,7 +467,9 @@ func (m *Model) ask(text string) tea.Cmd {
 	m.scroll = 0
 	m.lastSent = text
 	host := m.conv(agent.HostID)
-	host.add(&entry{kind: eUser, at: time.Now(), text: text})
+	m.sent = host.add(&entry{kind: eUser, at: time.Now(), text: text})
+	m.sentNotes = m.shellNotes
+	m.answered, m.takeBack = false, false
 	input := text
 	if len(m.shellNotes) > 0 {
 		input = strings.Join(m.shellNotes, "\n\n") + "\n\n" + text
@@ -460,13 +492,47 @@ func (m *Model) endTurn(err error) {
 		m.cancelTurn()
 	}
 	m.working, m.cancelTurn = false, nil
+	// The first word may have come between the Esc and the end of the turn.
+	takeBack := m.takeBack && !m.answered
+	m.takeBack = false
 	switch {
 	case err == nil:
+	case errors.Is(err, context.Canceled) && takeBack && m.giveBack():
 	case errors.Is(err, context.Canceled):
 		host.add(&entry{kind: eNotice, at: time.Now(), text: "interrompido"})
 	default:
 		host.add(&entry{kind: eError, at: time.Now(), text: "erro: " + err.Error()})
 	}
+}
+
+// giveBack takes the message of a turn stopped before the answer out of the
+// conversation and puts it back in the field, above what was written since.
+func (m *Model) giveBack() bool {
+	ok, err := m.opts.Runtime.TakeBack()
+	host := m.conv(agent.HostID)
+	if err != nil {
+		defer host.add(&entry{kind: eError, at: time.Now(), text: "erro: " + err.Error()})
+	}
+	if !ok {
+		return false
+	}
+	for i, e := range host.entries {
+		if e == m.sent {
+			host.entries = host.entries[:i]
+			break
+		}
+	}
+	if len(host.entries) == 0 {
+		m.started = m.opts.Resumed
+	}
+	text := m.lastSent
+	if !m.ed.Empty() {
+		text += "\n" + m.ed.Value()
+	}
+	m.ed.Set(text)
+	m.shellNotes = append(m.sentNotes, m.shellNotes...)
+	m.sent, m.sentNotes = nil, nil
+	return true
 }
 
 // stopHost cancels the host's turn.
