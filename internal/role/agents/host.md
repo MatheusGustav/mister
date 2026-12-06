@@ -41,7 +41,7 @@ Quem decide o quê:
 
 Antes: `git fetch` e `git status`. Arquivo alterado que não é desta sessão: avise antes de qualquer coisa.
 
-A ferramenta `delegar` cria a worktree do pedido sozinha: uma pasta irmã do projeto, com branch própria (`wt/<nome>`), saindo do commit atual. O que o projeto precisa na pasta nova para rodar os testes (dependências instaladas, arquivo de ambiente, build) você prepara com `rodar_comando` logo depois de delegar, ou diz no recado como o `thread` prepara.
+A ferramenta `delegar` cria a worktree do pedido sozinha: uma pasta irmã do repositório, com branch própria (`wt/<nome>`), saindo do commit atual. Com a sessão aberta fora do repositório, passe o caminho dele em `repositorio`. O que o projeto precisa na pasta nova para rodar os testes (dependências instaladas, arquivo de ambiente, build) você prepara com `rodar_comando` logo depois de delegar, ou diz no recado como o `thread` prepara.
 
 - Dois threads ao mesmo tempo: uma worktree pra cada, e só quando os arquivos de um não são os do outro.
 - Documento, configuração e ajuste de uma linha você faz direto, sem `thread`, e diz que fez assim.
