@@ -24,7 +24,9 @@ type memScreen struct {
 	searched  string
 	searching bool
 	sel       int
-	confirm   bool
+	// confirmName is the note d asked to delete; the question holds while
+	// that note is the one chosen.
+	confirmName string
 	// editing is on while a note is edited in the field below.
 	editing  bool
 	editName string
@@ -55,7 +57,7 @@ type noteChangedMsg struct {
 func (m *Model) openMemory() tea.Cmd {
 	m.screen = scrMemoria
 	m.drawer.close()
-	m.mem.confirm = false
+	m.mem.confirmName = ""
 	if m.opts.Memory == nil {
 		m.mem.all, m.mem.err = nil, "a memória não está disponível"
 		m.mem.refresh(m)
@@ -143,6 +145,11 @@ func (s *memScreen) refresh(m *Model) {
 	s.sel = min(s.sel, max(len(shown)-1, 0))
 }
 
+func (s *memScreen) confirming() bool {
+	n, ok := s.current()
+	return ok && s.confirmName != "" && n.Name == s.confirmName
+}
+
 func (s *memScreen) current() (memory.Info, bool) {
 	if s.sel < 0 || s.sel >= len(s.shown) {
 		return memory.Info{}, false
@@ -176,19 +183,21 @@ func (m *Model) memoryKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 		}
 		return false, nil
 	}
-	if s.confirm {
+	if s.confirmName != "" && !s.confirming() {
+		s.confirmName = ""
+	}
+	if s.confirming() {
+		name := s.confirmName
 		switch k {
 		case "s", "S":
-			s.confirm = false
-			if n, ok := s.current(); ok {
-				store := m.opts.Memory
-				return true, func() tea.Msg {
-					_, err := store.Delete(n.Name)
-					return noteChangedMsg{err: err}
-				}
+			s.confirmName = ""
+			store := m.opts.Memory
+			return true, func() tea.Msg {
+				_, err := store.Delete(name)
+				return noteChangedMsg{err: err}
 			}
 		case "n", "N", "esc":
-			s.confirm = false
+			s.confirmName = ""
 		}
 		return true, nil
 	}
@@ -243,8 +252,8 @@ func (m *Model) memoryKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 			}
 			return true, nil
 		case "d":
-			if _, ok := s.current(); ok {
-				s.confirm = true
+			if n, ok := s.current(); ok {
+				s.confirmName = n.Name
 			}
 			return true, nil
 		}
@@ -483,7 +492,7 @@ func (m *Model) memDetail(width int, s *memScreen) []string {
 	}
 	rows = append(rows, row{left: []seg{dim(usesText(n.Uses))}})
 	rows = append(rows, row{})
-	if s.confirm {
+	if s.confirming() {
 		rows = append(rows, row{left: []seg{sg("apagar esta memória? ", fg(palette.coral)), key("s"), dim(" / "), key("n")}})
 	} else {
 		rows = append(rows, row{left: []seg{key("e"), dim(" editar · "), key("d"), dim(" apagar · "), key("enter"), dim(" usar agora")}})

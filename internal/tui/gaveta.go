@@ -59,10 +59,12 @@ type item struct {
 // drawer is the block that rises above the field: the commands after /, the
 // files after @, the sessions of /retomar.
 type drawer struct {
-	open    bool
-	kind    drawerKind
-	items   []item
-	sel     int
+	open  bool
+	kind  drawerKind
+	items []item
+	sel   int
+	// picked says the selection was moved with the arrows after typing.
+	picked  bool
 	total   int
 	recent  []string
 	files   []string
@@ -72,6 +74,7 @@ type drawer struct {
 func (d *drawer) close() {
 	d.open = false
 	d.sel = 0
+	d.picked = false
 }
 
 // sync opens, filters or closes the drawer from what the field holds.
@@ -80,6 +83,7 @@ func (d *drawer) sync(m *Model) {
 		return
 	}
 	text := m.ed.Value()
+	d.picked = false
 	if strings.HasPrefix(text, "/") && !strings.ContainsAny(text, " \n") {
 		d.kind = drawerCommands
 		d.items = filterCommands(text)
@@ -237,14 +241,17 @@ func (m *Model) drawerKey(k string) (bool, tea.Cmd) {
 		if d.sel > 0 {
 			d.sel--
 		}
+		d.picked = true
 		return true, nil
 	case "down":
 		if d.sel < len(d.items)-1 {
 			d.sel++
 		}
+		d.picked = true
 		return true, nil
 	case "left", "right":
 		if d.kind == drawerCommands && m.w >= 100 {
+			d.picked = true
 			half := (len(d.items) + 1) / 2
 			if k == "right" && d.sel+half < len(d.items) {
 				d.sel += half
@@ -269,6 +276,12 @@ func (m *Model) drawerKey(k string) (bool, tea.Cmd) {
 		it := d.items[d.sel]
 		switch d.kind {
 		case drawerCommands:
+			typed := strings.ToLower(memory.FoldAccents(strings.TrimSpace(m.ed.Value())))
+			if ends(it.value) && !d.picked && commandByPrefix(typed) != it.value {
+				// Scattered letters may guess; they do not quit or stop work.
+				m.setFlash(fmt.Sprintf("%s não é o começo de %s · ↑↓ escolhe", typed, it.value), 3*time.Second)
+				return true, nil
+			}
 			m.ed.Set(it.value)
 			return true, m.send()
 		case drawerFiles:
@@ -310,6 +323,15 @@ func (d *drawer) used(name string) {
 		}
 	}
 	d.recent = keep
+}
+
+// ends says a command closes the session or stops the work.
+func ends(name string) bool {
+	switch name {
+	case "/sair", "/limpar", "/parar":
+		return true
+	}
+	return false
 }
 
 // commandByPrefix completes a command from its beginning: /mem finds

@@ -36,6 +36,13 @@ func (m *Model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case k == "ctrl+o":
 			m.perm.expanded = !m.perm.expanded
+			m.perm.scroll = 0
+			return m, nil
+		case m.perm.expanded && k == "up":
+			m.perm.scroll = max(m.perm.scroll-1, 0)
+			return m, nil
+		case m.perm.expanded && k == "down":
+			m.perm.scroll++
 			return m, nil
 		}
 	}
@@ -246,6 +253,8 @@ type permCard struct {
 	// shown is when the card came to the front.
 	shown    time.Time
 	expanded bool
+	// scroll is the first row of the command shown when it is open.
+	scroll   int
 	answered bool
 }
 

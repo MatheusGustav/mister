@@ -49,7 +49,6 @@ var sparks = []rune("▁▂▃▄▅▆▇")
 // Styles used everywhere.
 func fg(c rgb) style        { return style{fg: c} }
 func bold(c rgb) style      { return style{fg: c, bold: true} }
-func on(f, b rgb) style     { return style{fg: f, bg: b} }
 func boldOn(f, b rgb) style { return style{fg: f, bg: b, bold: true} }
 
 // label is an etiqueta: bold ground-colored text on a colored background,

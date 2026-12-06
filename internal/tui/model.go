@@ -117,6 +117,9 @@ type Model struct {
 	memUsed, memLimit uint64
 	noteCount         int
 	recent            []agent.SessionMeta
+
+	bannerCols int
+	bannerArt  []string
 }
 
 type activity struct {
@@ -184,7 +187,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, tickCmd()
 	case tea.KeyPressMsg:
-		return m.key(msg)
+		model, cmd := m.key(msg)
+		m.dropEdit()
+		return model, cmd
 	case tea.PasteMsg:
 		m.paste(msg.Content)
 		return m, nil
@@ -251,6 +256,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	return m, nil
+}
+
+// dropEdit ends the edit of a note when its screen is left: the note's text
+// in the field would otherwise go to the host, or over the note, later.
+func (m *Model) dropEdit() {
+	if m.mem.editing && m.screen != scrMemoria {
+		m.mem.editing, m.mem.editName = false, ""
+		m.ed.Reset()
+	}
 }
 
 // who labels the answers of an agent.

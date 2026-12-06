@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -493,6 +494,85 @@ func TestPermissionCardKeys(t *testing.T) {
 	press(m, "esc")
 	if ok := <-reply; ok {
 		t.Error("esc nega")
+	}
+}
+
+func TestDrawerDoesNotGuessQuit(t *testing.T) {
+	m := testModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	typeText(m, "/sr")
+	press(m, "enter")
+	if m.quitting {
+		t.Fatal("/sr com enter não sai")
+	}
+	m.ed.Reset()
+	m.drawer.close()
+	typeText(m, "/sa")
+	press(m, "enter")
+	if !m.quitting {
+		t.Error("/sa é o começo de /sair")
+	}
+}
+
+func TestMemoryDeleteAndEdit(t *testing.T) {
+	m := testModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	if _, err := m.opts.Memory.WriteAs("Banco", "o banco roda na porta 5434", memory.AuthorUser); err != nil {
+		t.Fatal(err)
+	}
+	settle(m, m.openMemory())
+	if len(m.mem.shown) < 2 {
+		t.Fatalf("notas: %d", len(m.mem.shown))
+	}
+	first, _ := m.mem.current()
+	press(m, "d")
+	m.mem.sel = 1
+	if cmd := press(m, "s"); cmd != nil {
+		t.Error("a pergunta era sobre outra nota; s não apaga a escolhida agora")
+	}
+	// Without the question, the s went to the search.
+	press(m, "esc")
+	m.mem.sel = 0
+	press(m, "d")
+	settle(m, press(m, "s"))
+	if _, err := m.opts.Memory.Read(first.Name); err == nil {
+		t.Errorf("s apaga a nota da pergunta: %s", first.Name)
+	}
+
+	press(m, "e")
+	if !m.mem.editing || m.ed.Empty() {
+		t.Fatal("e edita a nota no campo")
+	}
+	press(m, "ctrl+t")
+	if m.mem.editing || !m.ed.Empty() {
+		t.Error("sair da tela da memória larga a edição e o texto da nota")
+	}
+}
+
+func TestPermissionCardShowsTheWholeCommand(t *testing.T) {
+	m := testModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	m.started = true
+	var lines []string
+	for i := range 40 {
+		lines = append(lines, fmt.Sprintf("linha %d", i))
+	}
+	reply := make(chan bool, 1)
+	m.Update(permAskMsg{req: permission.Request{AgentID: agent.HostID, Tool: "rodar_comando", Target: "make build \x1b[8m; rm -rf ~/x"}, reply: reply})
+	if got := checkScreen(t, m, "cartão com código escondido"); !strings.Contains(got, "␛[8m; rm -rf ~/x") {
+		t.Errorf("o cartão mostra o comando inteiro:\n%s", got)
+	}
+	m.perm.req.Target = strings.Join(lines, "\n")
+	press(m, "ctrl+o")
+	got := checkScreen(t, m, "cartão aberto")
+	if !strings.Contains(got, "aprova e roda") || !strings.Contains(got, "linhas abaixo") {
+		t.Errorf("o comando aberto rola e as teclas ficam:\n%s", got)
+	}
+	for range 60 {
+		press(m, "down")
+	}
+	if got := checkScreen(t, m, "cartão no fim"); !strings.Contains(got, "linha 39") || !strings.Contains(got, "linhas acima") {
+		t.Errorf("↓ chega ao fim do comando:\n%s", got)
 	}
 }
 

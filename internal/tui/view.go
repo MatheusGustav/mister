@@ -62,7 +62,7 @@ func (m *Model) render() string {
 	}
 	switch {
 	case m.perm != nil:
-		over = append(over, m.viewPerm()...)
+		over = append(over, m.viewPerm(h-len(top)-len(field)-len(foot)-len(work)-len(over)-3)...)
 	case m.drawer.open:
 		over = append(over, m.viewDrawer()...)
 	}
@@ -408,8 +408,9 @@ func (m *Model) drawerItem(it item, width int, chosen bool) []seg {
 }
 
 // viewPerm draws the permission card: a block of the light green, rising
-// above the field.
-func (m *Model) viewPerm() []string {
+// above the field, in at most height rows. The command opened with ctrl+o
+// scrolls inside the card, so the keys to answer are always on it.
+func (m *Model) viewPerm(height int) []string {
 	w := m.w
 	c := m.perm
 	inner := w - 8
@@ -442,29 +443,52 @@ func (m *Model) viewPerm() []string {
 		{},
 		{left: []seg{sg(whatItDoes(c.req), ink)}},
 	}
-	target := c.req.Target
-	if c.expanded {
-		for _, l := range strings.Split(target, "\n") {
-			for _, r := range wrapSegs([]seg{sg(l, style{})}, inner-2) {
-				text := ""
-				for _, s := range r {
-					text += s.text
-				}
-				rows = append(rows, row{left: []seg{dark(" " + text + " ")}})
-			}
-		}
-	} else {
-		rows = append(rows, row{left: []seg{dark(" " + clip(oneLine(target), inner-2) + " ")}})
-	}
-	rows = append(rows, row{})
-	rows = append(rows, row{left: []seg{sg("Por que parou: "+c.req.Reason+".", ink)}})
+	var tail []row
+	tail = append(tail, row{})
+	tail = append(tail, row{left: []seg{sg("Por que parou: "+c.req.Reason+".", ink)}})
 	if len(m.perms) > 0 {
 		next := m.perms[0].req
-		rows = append(rows, row{left: []seg{sg("Depois deste: ", ink), sg(clip(next.AgentID+" quer "+oneLine(next.Target), inner-16), style{fg: palette.chao, bold: true})}})
+		tail = append(tail, row{left: []seg{sg("Depois deste: ", ink), sg(clip(next.AgentID+" quer "+visible(oneLine(next.Target)), inner-16), style{fg: palette.chao, bold: true})}})
 	}
-	rows = append(rows, row{})
-	rows = append(rows, row{left: []seg{dark(" enter "), sg(" aprova e roda    ", ink), dark(" esc "), sg(" nega    ", ink), dark(" ctrl+o "), sg(" comando inteiro", ink)}})
-	return blockRows(w, 2, 2, palette.folha, palette.chao, rows)
+	tail = append(tail, row{})
+	keys := []seg{dark(" enter "), sg(" aprova e roda    ", ink), dark(" esc "), sg(" nega    ", ink), dark(" ctrl+o "), sg(" comando inteiro", ink)}
+	if c.expanded {
+		keys = append(keys, sg("    ", ink), dark(" ↑↓ "), sg(" rolam", ink))
+	}
+	tail = append(tail, row{left: keys})
+
+	target := c.req.Target
+	if !c.expanded {
+		rows = append(rows, row{left: []seg{dark(" " + clip(visible(oneLine(target)), inner-2) + " ")}})
+		return blockRows(w, 2, 2, palette.folha, palette.chao, append(rows, tail...))
+	}
+	var lines []string
+	for _, l := range strings.Split(target, "\n") {
+		for _, r := range wrapSegs([]seg{sg(visible(l), style{})}, inner-2) {
+			text := ""
+			for _, s := range r {
+				text += s.text
+			}
+			lines = append(lines, text)
+		}
+	}
+	// Two half lines of the block, and a row of each mark when it scrolls.
+	room := max(height-2-len(rows)-len(tail), 3)
+	if len(lines) > room {
+		room = max(room-2, 1)
+	}
+	c.scroll = max(min(c.scroll, len(lines)-room), 0)
+	end := min(c.scroll+room, len(lines))
+	if c.scroll > 0 {
+		rows = append(rows, row{left: []seg{sg(fmt.Sprintf("%s %d linhas acima", gMore, c.scroll), ink)}})
+	}
+	for _, l := range lines[c.scroll:end] {
+		rows = append(rows, row{left: []seg{dark(" " + l + " ")}})
+	}
+	if end < len(lines) {
+		rows = append(rows, row{left: []seg{sg(fmt.Sprintf("%s %d linhas abaixo", gMore, len(lines)-end), ink)}})
+	}
+	return blockRows(w, 2, 2, palette.folha, palette.chao, append(rows, tail...))
 }
 
 func whatItDoes(req permission.Request) string {
@@ -487,7 +511,12 @@ func (m *Model) viewStart(height int) []string {
 	var out []string
 	out = append(out, blank(w))
 	if m.opts.Banner != nil && height >= 18 {
-		art := m.opts.Banner(min(w-8, 72), 8)
+		cols := min(w-8, 72)
+		if m.bannerCols != cols || m.bannerArt == nil {
+			// The scene is built once per width, not on every frame.
+			m.bannerCols, m.bannerArt = cols, m.opts.Banner(cols, 8)
+		}
+		art := m.bannerArt
 		inner := w - 4
 		bg := style{fg: palette.texto, bg: palette.s1}.sgr()
 		lines := []string{"  " + halfTop(inner, palette.s1, palette.chao)}

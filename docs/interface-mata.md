@@ -141,7 +141,7 @@ Bloco `s3` que sobe logo acima do campo, sem cobrir a barra.
 3. Todos os comandos em 2 colunas (1 coluna com menos de 100 colunas): nome em negrito (13 colunas), descrição em `apagado-s3`, atalho à direita quando existe.
 4. O item escolhido fica com fundo ouro e texto `chao`.
 
-Digitar filtra por aproximação (as letras na ordem, não precisa ser o começo) e reordena pelos melhores. Setas escolhem, Tab completa o nome no campo, Enter executa, Esc fecha e mantém o que foi digitado.
+Digitar filtra por aproximação (as letras na ordem, não precisa ser o começo) e reordena pelos melhores. Setas escolhem, Tab completa o nome no campo, Enter executa, Esc fecha e mantém o que foi digitado. `/sair`, `/limpar` e `/parar` só rodam pelo Enter quando o que foi digitado é o começo do nome ou quando a seta escolheu: `/sr` não fecha o Mister.
 
 Comandos:
 
@@ -289,7 +289,7 @@ autores: [mister, voce]
 - **Modo automático:** roda sem perguntar, exceto o que bate numa lista de regras fixas de ações destrutivas ou irreversíveis. Nesse caso a ação para e o Mister mostra o cartão de pedido de permissão; Enter aprova e a ação roda, Esc nega.
 - A lista de regras ainda vai ser escrita. A checagem fica no `Authorizer`, por onde toda chamada de ferramenta já passa.
 - Pedido vindo de uma thread: o cartão aparece na conversa do host com a etiqueta da thread, e só ela espera; as outras seguem.
-- **Cartão (tela C8):** sobe logo acima do campo, como a gaveta. Um bloco `folha` só, com texto `chao`, sem amarelo. Linha 1: etiqueta ` pedido de permissão ` (folha sobre chao), a regra que pegou e, à direita, quem pediu (`host` ou `thread 3`) e a posição na fila (`1 de 2`). Depois: o que vai rodar, com o comando numa faixa `chao` com texto folha; o motivo em uma linha; o próximo pedido da fila, se houver; e as teclas `enter` aprova e roda, `esc` nega, `ctrl+o` mostra o comando inteiro.
+- **Cartão (tela C8):** sobe logo acima do campo, como a gaveta. Um bloco `folha` só, com texto `chao`, sem amarelo. Linha 1: etiqueta ` pedido de permissão ` (folha sobre chao), a regra que pegou e, à direita, quem pediu (`host` ou `thread 3`) e a posição na fila (`1 de 2`). Depois: o que vai rodar, com o comando numa faixa `chao` com texto folha; o motivo em uma linha; o próximo pedido da fila, se houver; e as teclas `enter` aprova e roda, `esc` nega, `ctrl+o` mostra o comando inteiro. Aberto, o comando que não cabe rola com ↑ ↓ dentro do cartão, com a contagem de linhas acima e abaixo, e as teclas de responder ficam sempre à vista. Caracteres de controle do comando aparecem como símbolos (␛), para nada ficar escondido.
 - Enquanto o cartão está aberto, a linha de trabalho mostra `◇ parado esperando permissão · 12 s · as outras threads seguem`, e a ferramenta no cartão de ferramentas aparece como ` ◇ terminal ` com `esperando você` em ouro.
 - O Enter só aprova com o campo vazio. Com texto no campo, o Enter envia a mensagem e o pedido continua esperando; o rodapé avisa isso. Na memória, com texto na busca, o Enter busca. Um Enter dado menos de 0,6 s depois que o cartão aparece não aprova: era para o que estava na tela.
 - Vários pedidos ao mesmo tempo formam uma fila e aparecem um por vez.
@@ -337,7 +337,8 @@ Tomadas no branch `interface`, sem o dono por perto. Cada uma é fácil de rever
 **Permissão**
 
 - O modo começa no automático. A lista de regras está em `internal/permission/rules.go` e erra para o lado de perguntar: apagar dentro da pasta de trabalho é livre, `/tmp` é livre para redirecionar saída, `pkill` por nome pergunta.
-- Caminho escrito com variável ou substituição (`$HOME/x`, `"$f"`, `$(pwd)`) pergunta quando é alvo de `rm`, `chmod` e parentes, redirecionamento ou `tee`: a regra não sabe para onde ele aponta. Decidido pelo dono; um classificador melhor fica para depois.
+- Caminho escrito com variável ou substituição (`$HOME/x`, `"$f"`, `$(pwd)`) pergunta quando é alvo de `rm`, `chmod` e parentes, redirecionamento, `tee`, ou das escritas abaixo: a regra não sabe para onde ele aponta. O mesmo vale para os arquivos que `xargs` lê da entrada e para o programa cujo nome o shell monta (`$EDITOR x`, `$(printf rm)`). Decidido pelo dono; um classificador melhor fica para depois (issue #7).
+- "Escrever fora da pasta" pega também copiar por cima (`cp`, `install`, `ln`), mover (`mv`), esvaziar (`truncate`), editar (`sed -i`) e `rsync` com `--delete` ou `--remove-source-files`. Chaves (`{a,b}`) são expandidas antes de olhar o caminho.
 - Um pedido por vez na tela; os outros esperam, e o cartão mostra "1 de N".
 - O chat de linha não tem como perguntar: nele, o que uma regra pega é recusado e o agente é avisado para mostrar o comando ao usuário.
 

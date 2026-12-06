@@ -95,7 +95,7 @@ func line(width int, base style, segs ...seg) string {
 		if s.text == "" {
 			continue
 		}
-		text := s.text
+		text := visible(s.text)
 		w := textWidth(text)
 		if used+w > width {
 			text = ansi.Truncate(text, width-used, "")
@@ -379,6 +379,30 @@ func plainText(text string) string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+// visible shows the control characters of text as symbols, so what an agent
+// wrote can neither hide part of itself nor drive the terminal: a command on
+// the permission card is drawn whole.
+func visible(text string) string {
+	if !strings.ContainsFunc(text, isControl) {
+		return text
+	}
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\t':
+			return ' '
+		case r < ' ':
+			return 0x2400 + r
+		case r == 0x7f:
+			return 0x2421
+		case isControl(r):
+			return '\uFFFD'
+		}
+		return r
+	}, text)
+}
+
+func isControl(r rune) bool { return r < ' ' || (r >= 0x7f && r < 0xa0) }
 
 // oneLine joins the lines of text with spaces.
 func oneLine(text string) string {
