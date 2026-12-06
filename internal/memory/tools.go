@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/MatheusGustav/mister/internal/tool"
 )
@@ -41,6 +42,7 @@ func (s *Store) RecallText(ctx context.Context, text string, skip map[string]boo
 	for i := range names {
 		names[i] = notes[i].Name
 	}
+	s.markUsed(names...)
 	return recallHeader + "\n\n" + body, names
 }
 
@@ -69,7 +71,9 @@ func (s *Store) Tools() []tool.Tool {
 		NotaNova bool   `json:"nota_nova"`
 	}
 	type searchInput struct {
-		Busca string `json:"busca"`
+		Busca        string `json:"busca"`
+		DesteProjeto bool   `json:"deste_projeto"`
+		Desde        string `json:"desde"`
 	}
 	type editInput struct {
 		Titulo string  `json:"titulo"`
@@ -118,7 +122,9 @@ func (s *Store) Tools() []tool.Tool {
 			Description: "Procura na memória de longo prazo, por significado, as notas sobre um assunto e devolve as mais próximas, inteiras. " +
 				"As notas relacionadas à fala do usuário já chegam sozinhas; use esta busca quando o assunto mudar no meio do trabalho.",
 			Schema: tool.Object([]string{"busca"}, map[string]any{
-				"busca": tool.Str("o assunto, em uma frase"),
+				"busca":         tool.Str("o assunto, em uma frase"),
+				"deste_projeto": map[string]any{"type": "boolean", "description": "true para só notas escritas a partir da pasta desta sessão (opcional)"},
+				"desde":         tool.Str("só notas alteradas a partir desta data, AAAA-MM-DD (opcional)"),
 			}),
 			Parallel: true,
 			Run: func(ctx context.Context, _ *tool.Env, raw json.RawMessage) tool.Result {
@@ -129,6 +135,13 @@ func (s *Store) Tools() []tool.Tool {
 				if strings.TrimSpace(in.Busca) == "" {
 					return tool.Fail("'busca' veio vazia. Diga o assunto.")
 				}
+				var since time.Time
+				if in.Desde != "" {
+					if since, err = time.ParseInLocation(time.DateOnly, in.Desde, time.Local); err != nil {
+						return tool.Fail("'desde' precisa ser uma data AAAA-MM-DD, como 2026-12-06.")
+					}
+				}
+				project := s.Project()
 				ranked, err := s.Search(ctx, in.Busca)
 				if errors.Is(err, ErrNoEmbedder) {
 					return tool.Fail("%v. Siga sem a memória.", err)
@@ -141,6 +154,12 @@ func (s *Store) Tools() []tool.Tool {
 					if len(notes) == searchMaxNotes || n.Score < s.thresholds.Walk {
 						break
 					}
+					if in.DesteProjeto || !since.IsZero() {
+						meta, err := s.Meta(n.Name)
+						if err != nil || (in.DesteProjeto && !meta.FromProject(project)) || meta.Updated.Before(since) {
+							continue
+						}
+					}
 					body, err := s.Read(n.Name)
 					if err != nil {
 						continue
@@ -150,7 +169,12 @@ func (s *Store) Tools() []tool.Tool {
 				if len(notes) == 0 {
 					return tool.OK("nenhuma nota sobre esse assunto.")
 				}
-				body, _ := formatNotes(notes, recallMaxChars)
+				body, included := formatNotes(notes, recallMaxChars)
+				used := make([]string, included)
+				for i := range used {
+					used[i] = notes[i].Name
+				}
+				s.markUsed(used...)
 				return tool.OK("%s", body)
 			},
 		},

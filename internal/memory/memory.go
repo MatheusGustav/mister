@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Document is a piece of a note handed to the embedder.
@@ -49,16 +50,44 @@ type Thresholds struct {
 type Store struct {
 	dir        string
 	indexFile  string
+	usageFile  string
 	embedder   Embedder
 	thresholds Thresholds
+	// project is the folder of the session, recorded in the notes it writes.
+	project string
+	now     func() time.Time
 
-	mu sync.Mutex
+	mu      sync.Mutex
+	usageMu sync.Mutex
 }
 
 // Open uses dir for the notes and indexFile for the embedding index. A nil
-// embedder leaves writing on and searching off.
+// embedder leaves writing on and searching off. How often each note is used
+// goes in a file next to the index, never in the note: writing the note would
+// change it and have its embedding made again.
 func Open(dir, indexFile string, embedder Embedder, thresholds Thresholds) *Store {
-	return &Store{dir: dir, indexFile: indexFile, embedder: embedder, thresholds: thresholds}
+	return &Store{
+		dir:        dir,
+		indexFile:  indexFile,
+		usageFile:  filepath.Join(filepath.Dir(indexFile), UsageFileName),
+		embedder:   embedder,
+		thresholds: thresholds,
+		now:        time.Now,
+	}
+}
+
+// SetProject sets the folder recorded in the notes written from now on.
+func (s *Store) SetProject(dir string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.project = dir
+}
+
+// Project is the folder set with SetProject.
+func (s *Store) Project() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.project
 }
 
 type Note struct {
@@ -90,9 +119,15 @@ func (s *Store) path(name string) string {
 	return filepath.Join(s.dir, Slug(name)+".md")
 }
 
-// Write saves a fact. A new note starts with its title; an existing one gets
-// the content at the end, nothing is erased.
+// Write saves a fact written by the Mister. A new note starts with its title;
+// an existing one gets the content at the end, nothing is erased.
 func (s *Store) Write(title, content string) (string, error) {
+	return s.WriteAs(title, content, AuthorMister)
+}
+
+// WriteAs is Write for a given author: AuthorUser when the user writes the
+// note himself (# or /lembrar), AuthorMister for the agent.
+func (s *Store) WriteAs(title, content, author string) (string, error) {
 	name := Slug(title)
 	content = strings.TrimSpace(content)
 	switch {
@@ -106,31 +141,34 @@ func (s *Store) Write(title, content string) (string, error) {
 	if err := os.MkdirAll(s.dir, 0o755); err != nil {
 		return "", fmt.Errorf("criando a pasta da memória: %w", err)
 	}
-	path := s.path(name)
-	current, err := os.ReadFile(path)
+	meta, current, err := s.readNote(name)
 	var body string
 	switch {
 	case err == nil:
-		body = strings.TrimRight(string(current), "\n") + "\n\n" + content + "\n"
+		body = strings.TrimRight(current, "\n") + "\n\n" + content + "\n"
 	case errors.Is(err, fs.ErrNotExist):
+		now := s.now()
+		meta = Meta{Created: now}
 		body = "# " + strings.TrimSpace(title) + "\n\n" + content + "\n"
 	default:
 		return "", fmt.Errorf("lendo a nota %s: %w", name, err)
 	}
-	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-		return "", fmt.Errorf("gravando a nota %s: %w", name, err)
-	}
-	return name, nil
+	return name, s.save(name, meta, body, author)
 }
 
 // Edit swaps one exact passage of a note for another. The passage must be in
 // the note once: more than once, the caller has to send more of the text
 // around it.
 func (s *Store) Edit(title, old, replacement string) (string, error) {
+	return s.EditAs(title, old, replacement, AuthorMister)
+}
+
+// EditAs is Edit for a given author.
+func (s *Store) EditAs(title, old, replacement, author string) (string, error) {
 	name := Slug(title)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	current, err := s.load(name)
+	meta, current, err := s.load(name)
 	if err != nil {
 		return "", err
 	}
@@ -144,12 +182,17 @@ func (s *Store) Edit(title, old, replacement string) (string, error) {
 	if body == "" {
 		return "", fmt.Errorf("a nota %s ficaria vazia. Para apagar a nota, exclua", name)
 	}
-	return name, s.save(name, body+"\n")
+	return name, s.save(name, meta, body+"\n", author)
 }
 
 // Rewrite replaces everything a note says. The note keeps its title line,
 // unless the new content brings its own.
 func (s *Store) Rewrite(title, content string) (string, error) {
+	return s.RewriteAs(title, content, AuthorMister)
+}
+
+// RewriteAs is Rewrite for a given author.
+func (s *Store) RewriteAs(title, content, author string) (string, error) {
 	name := Slug(title)
 	content = strings.TrimSpace(content)
 	if content == "" {
@@ -157,7 +200,7 @@ func (s *Store) Rewrite(title, content string) (string, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	current, err := s.load(name)
+	meta, current, err := s.load(name)
 	if err != nil {
 		return "", err
 	}
@@ -168,7 +211,7 @@ func (s *Store) Rewrite(title, content string) (string, error) {
 		}
 		content = heading + "\n\n" + content
 	}
-	return name, s.save(name, content+"\n")
+	return name, s.save(name, meta, content+"\n", author)
 }
 
 // Delete removes a note.
@@ -176,33 +219,58 @@ func (s *Store) Delete(title string) (string, error) {
 	name := Slug(title)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, err := s.load(name); err != nil {
+	if _, _, err := s.load(name); err != nil {
 		return "", err
 	}
 	if err := os.Remove(s.path(name)); err != nil {
 		return "", fmt.Errorf("excluindo a nota %s: %w", name, err)
 	}
+	s.forgetUsage(name)
 	return name, nil
 }
 
-// load reads a note that must exist. Called with s.mu held.
-func (s *Store) load(name string) (string, error) {
-	if name == "" {
-		return "", errors.New("o título precisa ter pelo menos uma letra ou número")
-	}
-	data, err := os.ReadFile(s.path(name))
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", fmt.Errorf("não existe a nota %s", name)
-	}
+// readNote reads a note's header and text. A note written before the header
+// existed takes its dates from the file. Called with s.mu held.
+func (s *Store) readNote(name string) (Meta, string, error) {
+	path := s.path(name)
+	data, err := os.ReadFile(path)
 	if err != nil {
-		return "", fmt.Errorf("lendo a nota %s: %w", name, err)
+		return Meta{}, "", err
 	}
-	return string(data), nil
+	meta, body, ok := splitHeader(string(data))
+	if !ok {
+		if info, err := os.Stat(path); err == nil {
+			meta.Created, meta.Updated = info.ModTime(), info.ModTime()
+		}
+	}
+	return meta, body, nil
 }
 
-// save writes the whole text of a note. Called with s.mu held.
-func (s *Store) save(name, body string) error {
-	if err := os.WriteFile(s.path(name), []byte(body), 0o644); err != nil {
+// load reads a note that must exist. Called with s.mu held.
+func (s *Store) load(name string) (Meta, string, error) {
+	if name == "" {
+		return Meta{}, "", errors.New("o título precisa ter pelo menos uma letra ou número")
+	}
+	meta, body, err := s.readNote(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return Meta{}, "", fmt.Errorf("não existe a nota %s", name)
+	}
+	if err != nil {
+		return Meta{}, "", fmt.Errorf("lendo a nota %s: %w", name, err)
+	}
+	return meta, body, nil
+}
+
+// save writes the header and the whole text of a note, recording the change:
+// when, from which project and by whom. Called with s.mu held.
+func (s *Store) save(name string, meta Meta, body, author string) error {
+	meta.Updated = s.now()
+	if meta.Created.IsZero() {
+		meta.Created = meta.Updated
+	}
+	meta.Projects = addOnce(meta.Projects, s.project)
+	meta.Authors = addOnce(meta.Authors, author)
+	if err := os.WriteFile(s.path(name), []byte(formatHeader(meta)+body), 0o644); err != nil {
 		return fmt.Errorf("gravando a nota %s: %w", name, err)
 	}
 	return nil
@@ -251,21 +319,31 @@ func (s *Store) Similar(ctx context.Context, title, content string) (*Note, erro
 	if best.Name == "" || best.Score < s.thresholds.Duplicate {
 		return nil, nil
 	}
-	data, err := os.ReadFile(s.path(best.Name))
+	_, body, err := s.readNote(best.Name)
 	if err != nil {
 		return nil, nil
 	}
-	best.Body = strings.TrimSpace(string(data))
+	best.Body = strings.TrimSpace(body)
 	return &best, nil
 }
 
-// Read returns the whole text of a note.
+// Read returns the whole text of a note, without its header.
 func (s *Store) Read(name string) (string, error) {
 	data, err := os.ReadFile(s.path(name))
 	if err != nil {
 		return "", fmt.Errorf("lendo a nota %s: %w", Slug(name), err)
 	}
-	return strings.TrimSpace(string(data)), nil
+	_, body, _ := splitHeader(string(data))
+	return strings.TrimSpace(body), nil
+}
+
+// Meta returns the header of a note: when it was written, from which projects
+// and by whom. A note from before the header takes its dates from the file.
+func (s *Store) Meta(name string) (Meta, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	meta, _, err := s.load(Slug(name))
+	return meta, err
 }
 
 var headingRe = regexp.MustCompile(`^#{1,6} `)
@@ -342,7 +420,10 @@ func (s *Store) sync(ctx context.Context) (index, error) {
 		if err != nil {
 			continue
 		}
-		chunks := Chunk(string(data))
+		// The header stays out of the embedding: dates and paths would only
+		// blur what the note is about.
+		_, body, _ := splitHeader(string(data))
+		chunks := Chunk(body)
 		if len(chunks) == 0 {
 			continue
 		}

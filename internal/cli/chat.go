@@ -173,6 +173,7 @@ func runChat(cmd *cobra.Command, deps Deps, opts chatOptions) error {
 	local.Logf = func(format string, args ...any) { out.status("memória: "+format, args...) }
 	defer local.Close()
 	mem := memory.Open(home.MemoryDir(), home.IndexFile(), local, embed.Thresholds())
+	mem.SetProject(project)
 	registry := tool.NewRegistry()
 	searchLog := func(format string, args ...any) { out.status("busca: "+format, args...) }
 	tools := append(tool.FileTools(), tool.SearchTools(home.RipgrepFile(), ripgrepOnDemand(home.RipgrepFile(), deps.RipgrepSource, searchLog))...)
