@@ -88,23 +88,16 @@ func splitHeader(text string) (meta Meta, body string, ok bool) {
 	return meta, body, true
 }
 
-// looksLikeHeader: every line is "key: value" and one of the keys is known.
+// looksLikeHeader: one of the lines is a key this version writes. The other
+// lines stay as they are, in extra.
 func looksLikeHeader(header string) bool {
-	known := false
 	for _, line := range strings.Split(header, "\n") {
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
 		key, _, found := strings.Cut(line, ":")
-		key = strings.TrimSpace(key)
-		if !found || key == "" || strings.ContainsAny(key, " \t") {
-			return false
-		}
-		if key == "criada" || key == "atualizada" || key == "projetos" || key == "autores" {
-			known = true
+		if found && (key == "criada" || key == "atualizada" || key == "projetos" || key == "autores") {
+			return true
 		}
 	}
-	return known
+	return false
 }
 
 // parseList reads a list written as a JSON array, or as [a, b] by hand.

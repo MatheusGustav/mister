@@ -144,6 +144,14 @@ func TestSplitHeader(t *testing.T) {
 	if _, _, ok := splitHeader("---\ntitulo: x\n---\ntexto\n"); ok {
 		t.Error("sem nenhuma chave conhecida não é cabeçalho")
 	}
+	old := "---\ncriada: 2026-01-01T00:00:00Z\ntags:\n  - go\nPasso 1\n---\n# T\n"
+	meta, body, ok = splitHeader(old)
+	if !ok || body != "# T\n" || meta.Created.IsZero() {
+		t.Fatalf("cabeçalho com linhas soltas continua cabeçalho: ok=%v body=%q", ok, body)
+	}
+	if h := formatHeader(meta); !strings.Contains(h, "  - go\n") || !strings.Contains(h, "Passo 1\n") {
+		t.Errorf("as linhas soltas ficam no cabeçalho:\n%s", h)
+	}
 }
 
 func TestStore_HeaderStaysOutOfTheEmbedding(t *testing.T) {
