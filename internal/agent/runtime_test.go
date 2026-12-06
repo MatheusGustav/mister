@@ -26,8 +26,13 @@ func newProject(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := filepath.Join(base, "proj")
-	if err := os.Mkdir(dir, 0o755); err != nil {
+	return newRepo(t, filepath.Join(base, "proj"))
+}
+
+// newRepo creates, at dir, a git repository with one commit.
+func newRepo(t *testing.T, dir string) string {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "LEIAME.md"), []byte("projeto de teste\n"), 0o644); err != nil {
@@ -62,7 +67,14 @@ func isThread(req provider.Request) bool {
 // the host and for the threads; n counts the requests of each kind.
 func newSession(t *testing.T, cfg config.Config, host, threads func(n int, req provider.Request) (*provider.Response, error)) *session {
 	t.Helper()
-	project := newProject(t)
+	return newSessionAt(t, newProject(t), cfg, host, threads)
+}
+
+// newSessionAt is newSession with the session open at project, which does not
+// have to be a git repository. The rules of another repository come from its
+// AGENTS.md, as in the command line.
+func newSessionAt(t *testing.T, project string, cfg config.Config, host, threads func(n int, req provider.Request) (*provider.Response, error)) *session {
+	t.Helper()
 	roles, err := role.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -101,6 +113,13 @@ func newSession(t *testing.T, cfg config.Config, host, threads func(n int, req p
 	opts := Options{
 		Config: cfg, Provider: prov, Registry: registry, Roles: roles, Store: store,
 		SessionID: "sessao-teste", Project: project, ProjectRules: "regra do projeto: testes sempre",
+		RulesOf: func(repo string) (string, error) {
+			data, err := os.ReadFile(filepath.Join(repo, "AGENTS.md"))
+			if errors.Is(err, os.ErrNotExist) {
+				return "", nil
+			}
+			return string(data), err
+		},
 	}
 	rt, err := NewRuntime(context.Background(), opts)
 	if err != nil {
@@ -843,6 +862,309 @@ func TestRuntime_DelegateNeedsGit(t *testing.T) {
 	}
 	if !strings.Contains(result, "repositório git") {
 		t.Errorf("sem git, delegar deveria explicar o motivo: %s", result)
+	}
+}
+
+// delegateTo is delegate with the repository the thread works on.
+func delegateTo(name, repo, task string) *provider.Response {
+	return use(toolUse{id: "d-" + name, name: "delegar", input: map[string]any{"nome": name, "tarefa": task, "repositorio": repo}})
+}
+
+// homeSession opens a session in a folder that is not a git repository, with
+// the repository proj inside it, and returns both.
+func homeSession(t *testing.T, host, threads func(n int, req provider.Request) (*provider.Response, error)) (*session, string) {
+	t.Helper()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(base, "casa")
+	repo := newRepo(t, filepath.Join(home, "proj"))
+	if err := os.Mkdir(filepath.Join(repo, "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "AGENTS.md"), []byte("regra do repositório proj"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return newSessionAt(t, home, testConfig(), host, threads), repo
+}
+
+// resumed builds a new runtime over the saved session, as opening it again does.
+func resumed(t *testing.T, s *session) *Runtime {
+	t.Helper()
+	saved, err := s.store.LoadMeta()
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := s.opts
+	opts.Registry = tool.NewRegistry()
+	if err := opts.Registry.Register(tool.FileTools()...); err != nil {
+		t.Fatal(err)
+	}
+	opts.Provider = &fakeProvider{handler: func(int, provider.Request) (*provider.Response, error) { return say("continuei"), nil }}
+	rt, err := NewRuntime(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rt.Close() })
+	if err := rt.Resume(saved); err != nil {
+		t.Fatal(err)
+	}
+	return rt
+}
+
+func TestRuntime_DelegateToARepositoryInsideTheSession(t *testing.T) {
+	t.Parallel()
+	var launched string
+	s, repo := homeSession(t,
+		func(n int, req provider.Request) (*provider.Response, error) {
+			switch n {
+			case 0:
+				// A folder inside the repository stands for the repository.
+				return delegateTo("fora", "proj/docs", "Pedido: ajuste o LEIAME"), nil
+			case 1:
+				launched = lastMessage(req)
+				return wait(), nil
+			default:
+				return say("revisado"), nil
+			}
+		},
+		func(int, provider.Request) (*provider.Response, error) { return say("Relatório: feito"), nil })
+	if _, err := s.rt.Send(context.Background(), "vai"); err != nil {
+		t.Fatal(err)
+	}
+
+	worktree := repo + "-wt-fora"
+	if filepath.Dir(worktree) != s.project {
+		t.Fatalf("a worktree deveria ficar ao lado do repositório, dentro da sessão: %s", worktree)
+	}
+	if branch, err := git(context.Background(), worktree, "rev-parse", "--abbrev-ref", "HEAD"); err != nil || branch != "wt/fora" {
+		t.Errorf("branch da worktree = %q, %v; quero wt/fora", branch, err)
+	}
+	if !strings.Contains(launched, "em "+worktree) || !strings.Contains(launched, "a partir do repositório "+repo) {
+		t.Errorf("a resposta do delegar deveria dizer a worktree e o repositório:\n%s", launched)
+	}
+	saved, err := s.store.LoadMeta()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Threads) != 1 || saved.Threads[0].Repo != repo || saved.Threads[0].Root != worktree {
+		t.Errorf("a sessão deveria gravar o repositório do thread: %+v", saved.Threads)
+	}
+
+	var hostReq, threadReq provider.Request
+	for i := range s.provider.count() {
+		req := s.provider.request(i)
+		if isThread(req) && threadReq.System == "" {
+			threadReq = req
+		} else if !isThread(req) && hostReq.System == "" {
+			hostReq = req
+		}
+	}
+	task := threadReq.Messages[0].Text()
+	for _, want := range []string{"Pasta: " + worktree + " (branch wt/fora)", "Projeto principal: " + repo + " (não mexa nele)", "Pedido: ajuste o LEIAME"} {
+		if !strings.Contains(task, want) {
+			t.Errorf("a tarefa do thread não contém %q:\n%s", want, task)
+		}
+	}
+	if !strings.Contains(threadReq.System, "regra do repositório proj") || strings.Contains(threadReq.System, "regra do projeto: testes sempre") {
+		t.Error("o thread deveria seguir as regras do repositório onde trabalha, não as da pasta da sessão")
+	}
+	if !strings.Contains(hostReq.System, "regra do projeto: testes sempre") {
+		t.Error("o host continua com as regras da pasta da sessão")
+	}
+}
+
+func TestRuntime_DelegateRepositoryValidation(t *testing.T) {
+	t.Parallel()
+	var results []string
+	var s *session
+	var outside string
+	s, _ = homeSession(t,
+		func(n int, req provider.Request) (*provider.Response, error) {
+			if n == 0 {
+				return use(
+					toolUse{id: "1", name: "delegar", input: map[string]any{"nome": "absoluto", "tarefa": "x", "repositorio": outside}},
+					toolUse{id: "2", name: "delegar", input: map[string]any{"nome": "atalho", "tarefa": "x", "repositorio": "atalho"}},
+					toolUse{id: "3", name: "delegar", input: map[string]any{"nome": "subir", "tarefa": "x", "repositorio": "../fora"}},
+					toolUse{id: "4", name: "delegar", input: map[string]any{"nome": "solta", "tarefa": "x", "repositorio": "solta"}},
+					toolUse{id: "5", name: "delegar", input: map[string]any{"nome": "vazio", "tarefa": "x", "repositorio": "vazio"}},
+					toolUse{id: "6", name: "delegar", input: map[string]any{"nome": "nada", "tarefa": "x", "repositorio": "nada"}},
+					toolUse{id: "7", name: "delegar", input: map[string]any{"nome": "sessao", "tarefa": "x"}},
+				), nil
+			}
+			for _, b := range req.Messages[len(req.Messages)-1].Blocks {
+				results = append(results, b.Text)
+			}
+			return say("ok"), nil
+		},
+		func(int, provider.Request) (*provider.Response, error) { return say("x"), nil })
+	outside = newRepo(t, filepath.Join(filepath.Dir(s.project), "fora"))
+	if err := os.Symlink(outside, filepath.Join(s.project, "atalho")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(s.project, "solta"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	empty := filepath.Join(s.project, "vazio")
+	if out, err := exec.Command("git", "init", "-q", empty).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+
+	if _, err := s.rt.Send(context.Background(), "vai"); err != nil {
+		t.Fatal(err)
+	}
+	wants := [][]string{
+		{"fora da pasta da sessão"},
+		{"fora da pasta da sessão"},
+		{"fora da pasta da sessão"},
+		{"não é um repositório git", filepath.Join(s.project, "solta")},
+		{"pelo menos um commit", empty},
+		{"não é uma pasta que existe"},
+		{"repositório git", "passe o caminho dele em 'repositorio'"},
+	}
+	if len(results) != len(wants) {
+		t.Fatalf("quero %d resultados, veio %d: %v", len(wants), len(results), results)
+	}
+	for i, want := range wants {
+		for _, w := range want {
+			if !strings.Contains(results[i], w) {
+				t.Errorf("chamada %d: quero %q em %q", i+1, w, results[i])
+			}
+		}
+	}
+	for _, dir := range []string{s.project, filepath.Dir(s.project)} {
+		if found, _ := filepath.Glob(filepath.Join(dir, "*-wt-*")); len(found) > 0 {
+			t.Errorf("uma delegação recusada não deveria deixar worktree: %v", found)
+		}
+	}
+	if saved, err := s.store.LoadMeta(); err == nil && len(saved.Threads) > 0 {
+		t.Errorf("nenhum thread deveria ter sido criado: %+v", saved.Threads)
+	}
+}
+
+// Naming the session's own repository is the same as not naming one: nothing
+// is recorded, and the session reads as it did before 'repositorio' existed.
+func TestRuntime_DelegateToTheSessionRepositoryRecordsNothing(t *testing.T) {
+	t.Parallel()
+	var s *session
+	s = newSession(t, testConfig(),
+		func(n int, req provider.Request) (*provider.Response, error) {
+			switch n {
+			case 0:
+				return use(
+					toolUse{id: "1", name: "delegar", input: map[string]any{"nome": "ponto", "tarefa": "x", "repositorio": "."}},
+					toolUse{id: "2", name: "delegar", input: map[string]any{"nome": "absoluto", "tarefa": "x", "repositorio": s.project}},
+					toolUse{id: "3", name: "delegar", input: map[string]any{"nome": "sem", "tarefa": "x"}},
+				), nil
+			case 1:
+				return wait(), nil
+			default:
+				return say("ok"), nil
+			}
+		},
+		func(int, provider.Request) (*provider.Response, error) { return say("feito"), nil })
+	if _, err := s.rt.Send(context.Background(), "vai"); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := s.store.LoadMeta()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Threads) != 3 {
+		t.Fatalf("quero 3 threads, veio %+v", saved.Threads)
+	}
+	for _, tm := range saved.Threads {
+		if tm.Repo != "" || tm.Root != worktreePath(s.project, tm.ID) {
+			t.Errorf("thread %s: repositório %q, pasta %q; quero vazio e %s", tm.ID, tm.Repo, tm.Root, worktreePath(s.project, tm.ID))
+		}
+	}
+	raw, err := json.Marshal(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"repositorio"`) {
+		t.Errorf("sem repositório próprio, o campo não vai para o arquivo da sessão: %s", raw)
+	}
+}
+
+// A session saved before 'repositorio' existed has no such field: its threads
+// come back on the session's folder.
+func TestRuntime_ResumeThreadSavedWithoutRepository(t *testing.T) {
+	t.Parallel()
+	s := newSession(t, testConfig(),
+		func(n int, _ provider.Request) (*provider.Response, error) {
+			switch n {
+			case 0:
+				return delegate("antigo", "Pedido: x"), nil
+			case 1:
+				return wait(), nil
+			default:
+				return say("ok"), nil
+			}
+		},
+		func(int, provider.Request) (*provider.Response, error) { return say("feito"), nil })
+	if _, err := s.rt.Send(context.Background(), "vai"); err != nil {
+		t.Fatal(err)
+	}
+	rt := resumed(t, s)
+	a := rt.threads["antigo"].agent
+	if a == nil {
+		t.Fatal("o thread deveria voltar com o agente")
+	}
+	worktree := worktreePath(s.project, "antigo")
+	if !strings.Contains(a.set.Preamble, "Projeto principal: "+s.project+" (não mexa nele)") || !strings.Contains(a.set.Preamble, "Pasta: "+worktree) {
+		t.Errorf("o preâmbulo do thread retomado deveria apontar a pasta da sessão:\n%s", a.set.Preamble)
+	}
+	if !strings.Contains(a.set.System, "regra do projeto: testes sempre") {
+		t.Error("o thread retomado segue as regras da pasta da sessão")
+	}
+	if _, err := rt.host.env.Workspace.Resolve(filepath.Join(worktree, "LEIAME.md"), false); err != nil {
+		t.Errorf("o host retomado deveria ler a worktree: %v", err)
+	}
+}
+
+func TestRuntime_ResumeThreadOnAnotherRepository(t *testing.T) {
+	t.Parallel()
+	s, repo := homeSession(t,
+		func(n int, _ provider.Request) (*provider.Response, error) {
+			switch n {
+			case 0:
+				return delegateTo("fora", "proj", "Pedido: x"), nil
+			case 1:
+				return wait(), nil
+			default:
+				return say("ok"), nil
+			}
+		},
+		func(int, provider.Request) (*provider.Response, error) { return say("feito"), nil })
+	if _, err := s.rt.Send(context.Background(), "vai"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "AGENTS.md"), []byte("regra nova do repositório proj"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rt := resumed(t, s)
+	a := rt.threads["fora"].agent
+	if a == nil {
+		t.Fatal("o thread deveria voltar com o agente")
+	}
+	worktree := repo + "-wt-fora"
+	if !strings.Contains(a.set.Preamble, "Projeto principal: "+repo+" (não mexa nele)") || !strings.Contains(a.set.Preamble, "Pasta: "+worktree) {
+		t.Errorf("o preâmbulo do thread retomado deveria apontar o repositório dele:\n%s", a.set.Preamble)
+	}
+	if !strings.Contains(a.set.System, "regra nova do repositório proj") {
+		t.Error("o thread retomado deveria seguir as regras de hoje do repositório onde trabalha")
+	}
+	if _, err := rt.host.env.Workspace.Resolve(filepath.Join(worktree, "LEIAME.md"), false); err != nil {
+		t.Errorf("o host retomado deveria ler a worktree: %v", err)
+	}
+
+	// Rules that cannot be read leave the thread without an agent, like a
+	// removed worktree: the session still opens.
+	s.opts.RulesOf = func(string) (string, error) { return "", errors.New("sem permissão") }
+	if rt := resumed(t, s); rt.threads["fora"].agent != nil {
+		t.Error("sem as regras do repositório, o thread não deveria voltar com agente")
 	}
 }
 

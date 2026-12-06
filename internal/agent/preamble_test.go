@@ -31,7 +31,7 @@ func TestHostPreamble_ModelAndGit(t *testing.T) {
 
 	plain := t.TempDir()
 	got = hostPreamble(AgentMeta{Root: plain, Model: "modelo-x", Branch: currentBranch(context.Background(), plain)}, isGitRepo(context.Background(), plain), preambleDay)
-	want = "Projeto: " + plain + "\nGit: a pasta não é um repositório git (delegar não funciona daqui)\nModelo: modelo-x\nData: 06/12/2026"
+	want = "Projeto: " + plain + "\nGit: a pasta não é um repositório git (para delegar, passe o caminho do repositório em 'repositorio')\nModelo: modelo-x\nData: 06/12/2026"
 	if got != want {
 		t.Errorf("sem git:\n%s\nquero:\n%s", got, want)
 	}

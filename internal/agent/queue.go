@@ -133,7 +133,7 @@ func (rt *Runtime) pump() {
 			input = next.meta.Pending
 			next.queuedCtx = nil
 			if fresh {
-				header = threadHeader(next.meta, rt.opts.Project, rt.opts.Now())
+				header = threadHeader(next.meta, rt.repoOf(next.meta), rt.opts.Now())
 			}
 		})
 		if moved {

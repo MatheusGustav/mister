@@ -43,8 +43,11 @@ type Options struct {
 	Project      string
 	OwnerRules   string
 	ProjectRules string
-	Hooks        Hooks
-	Recall       RecallFunc
+	// RulesOf reads the project rules of a repository other than Project, for
+	// a thread that works on it. Nil leaves those threads without project rules.
+	RulesOf func(repo string) (string, error)
+	Hooks   Hooks
+	Recall  RecallFunc
 	// RoomForThread, when set, is asked before a thread starts with about how
 	// many bytes it will take: an error says why there is no memory for it
 	// now, and the thread waits in line.
@@ -165,7 +168,7 @@ func hostPreamble(meta AgentMeta, inRepo bool, now time.Time) string {
 	case inRepo:
 		git = "Git: repositório sem nenhum commit (delegar precisa de pelo menos um)"
 	default:
-		git = "Git: a pasta não é um repositório git (delegar não funciona daqui)"
+		git = "Git: a pasta não é um repositório git (para delegar, passe o caminho do repositório em 'repositorio')"
 	}
 	return fmt.Sprintf("Projeto: %s\n%s\nModelo: %s\nData: %s", meta.Root, git, meta.Model, now.Format("02/01/2006"))
 }
@@ -173,6 +176,10 @@ func hostPreamble(meta AgentMeta, inRepo bool, now time.Time) string {
 // newAgent builds an agent of a role confined to meta.Root.
 func (rt *Runtime) newAgent(meta AgentMeta, r role.Role, preamble string, notices func() []string) (*Agent, error) {
 	ws, err := tool.NewWorkspace(meta.Root)
+	if err != nil {
+		return nil, err
+	}
+	rules, err := rt.rulesOf(meta)
 	if err != nil {
 		return nil, err
 	}
@@ -189,7 +196,7 @@ func (rt *Runtime) newAgent(meta AgentMeta, r role.Role, preamble string, notice
 		ID:            meta.ID,
 		Model:         meta.Model,
 		Effort:        meta.Effort,
-		System:        role.System(r, rt.opts.OwnerRules, rt.opts.ProjectRules),
+		System:        role.System(r, rt.opts.OwnerRules, rules),
 		Allowed:       allowed,
 		Tools:         rt.opts.Registry.Specs(allowed),
 		WebSearch:     search,
@@ -210,6 +217,31 @@ func (rt *Runtime) newAgent(meta AgentMeta, r role.Role, preamble string, notice
 		deps.Journal = storeJournal{store: rt.opts.Store, id: meta.ID}
 	}
 	return New(set, deps), nil
+}
+
+// repoOf is the repository an agent works on: the one its worktree came from,
+// or the session's folder.
+func (rt *Runtime) repoOf(meta AgentMeta) string {
+	if meta.Repo == "" {
+		return rt.opts.Project
+	}
+	return meta.Repo
+}
+
+// rulesOf returns the project rules an agent follows: the ones of the
+// repository it works on.
+func (rt *Runtime) rulesOf(meta AgentMeta) (string, error) {
+	if meta.Repo == "" {
+		return rt.opts.ProjectRules, nil
+	}
+	if rt.opts.RulesOf == nil {
+		return "", nil
+	}
+	rules, err := rt.opts.RulesOf(meta.Repo)
+	if err != nil {
+		return "", fmt.Errorf("lendo as regras do repositório %s: %w", meta.Repo, err)
+	}
+	return rules, nil
 }
 
 func (rt *Runtime) nativeSearch() bool {
@@ -299,7 +331,7 @@ func (rt *Runtime) Resume(meta SessionMeta) error {
 		}
 		t := &thread{noticed: tm.Reported}
 		// A worktree removed since then only matters if the host continues the thread.
-		if a, err := rt.newAgent(tm, r, threadPreamble(tm, rt.opts.Project, rt.opts.Now()), nil); err == nil {
+		if a, err := rt.newAgent(tm, r, threadPreamble(tm, rt.repoOf(tm), rt.opts.Now()), nil); err == nil {
 			h, err := rt.opts.Store.Load(tm.ID)
 			if err != nil {
 				return err
@@ -721,7 +753,7 @@ func isGitRepo(ctx context.Context, dir string) bool {
 	return err == nil && out == "true"
 }
 
-// worktreePath is where the worktree of a thread lives: beside the project.
-func worktreePath(project, name string) string {
-	return filepath.Join(filepath.Dir(project), filepath.Base(project)+"-wt-"+name)
+// worktreePath is where the worktree of a thread lives: beside the repository.
+func worktreePath(repo, name string) string {
+	return filepath.Join(filepath.Dir(repo), filepath.Base(repo)+"-wt-"+name)
 }

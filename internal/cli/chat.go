@@ -194,7 +194,7 @@ func runSession(cmd *cobra.Command, deps Deps, opts chatOptions, screen bool) (t
 	if err != nil {
 		return tui.Result{}, err
 	}
-	projectRules, err := readOptional(filepath.Join(project, ProjectRulesFile))
+	projectRules, err := readProjectRules(project)
 	if err != nil {
 		return tui.Result{}, err
 	}
@@ -300,6 +300,7 @@ func runSession(cmd *cobra.Command, deps Deps, opts chatOptions, screen bool) (t
 		Project:       project,
 		OwnerRules:    ownerRules,
 		ProjectRules:  projectRules,
+		RulesOf:       readProjectRules,
 		Recall:        recallFrom(mem, past),
 		RoomForThread: ram.NewGuard(memLimit, cfg.FreeRAMMinPct).Check,
 		HostRole:      opts.role,
@@ -497,6 +498,12 @@ func pickSession(home config.Home, project string, opts chatOptions) (string, *a
 		return "", nil, fmt.Errorf("nenhuma sessão guardada para a pasta %s", project)
 	}
 	return agent.NewSessionID(time.Now()), nil, nil
+}
+
+// readProjectRules reads the rules of the project at dir, empty when the
+// project has none.
+func readProjectRules(dir string) (string, error) {
+	return readOptional(filepath.Join(dir, ProjectRulesFile))
 }
 
 func readOptional(path string) (string, error) {

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -77,11 +78,12 @@ func (rt *Runtime) delegateTool() tool.Tool {
 		Modelo  string `json:"modelo"`
 		Esforco string `json:"esforco"`
 		Agente  string `json:"agente"`
+		Repo    string `json:"repositorio"`
 	}
 	return tool.Tool{
 		Name: "delegar",
-		Description: "Cria um thread: um agente novo, numa git worktree própria (pasta irmã do projeto, branch wt/<nome>, saindo do commit atual), " +
-			"com uma tarefa bem definida. Devolve na hora; o thread trabalha sozinho e o relatório chega por aguardar_threads. " +
+		Description: "Cria um thread: um agente novo, numa git worktree própria (pasta irmã do repositório, branch wt/<nome>, saindo do commit atual dele), " +
+			"com uma tarefa bem definida. O repositório é a pasta da sessão, ou o que vier em 'repositorio', que precisa estar dentro dela. Devolve na hora; o thread trabalha sozinho e o relatório chega por aguardar_threads. " +
 			"Se não houver vaga ou memória agora, o thread espera na fila e começa sozinho: não delegue de novo. " +
 			"A 'tarefa' é o único contexto que o thread recebe: escreva o pedido, o que já foi conferido no código e as decisões já tomadas.",
 		Schema: tool.Object([]string{"nome", "tarefa"}, map[string]any{
@@ -90,6 +92,8 @@ func (rt *Runtime) delegateTool() tool.Tool {
 			"modelo":  tool.Str("modelo do thread: sonnet, opus ou fable (opcional, padrão: o do agente)"),
 			"esforco": tool.Str("esforço do thread: low, medium, high, xhigh ou max (opcional, padrão: o do agente)"),
 			"agente":  tool.Str("qual agente roda a tarefa (opcional, padrão: thread)"),
+			"repositorio": tool.Str("caminho do repositório git onde o thread trabalha, absoluto ou relativo à pasta da sessão, e dentro dela " +
+				"(opcional, padrão: a pasta da sessão). Use quando a sessão está aberta fora do repositório"),
 		}),
 		Run: func(ctx context.Context, env *tool.Env, raw json.RawMessage) tool.Result {
 			if res, ok := onlyHost(env); !ok {
@@ -132,21 +136,31 @@ func (rt *Runtime) delegateTool() tool.Tool {
 				return tool.Fail("a fila já tem %d threads esperando, que é o máximo (o dobro de max_threads). Use aguardar_threads e delegue quando a fila andar.", size)
 			}
 
-			path := worktreePath(rt.opts.Project, in.Nome)
+			target, err := targetRepo(ctx, env.Workspace, in.Repo)
+			if err != nil {
+				return tool.Fail("%v", err)
+			}
+			meta := AgentMeta{ID: in.Nome, Role: r.Name, Model: rt.opts.Config.Model(in.Modelo), Effort: in.Esforco,
+				Repo: target, Task: strings.TrimSpace(in.Tarefa), Status: StatusQueued}
+			repo := rt.repoOf(meta)
+			path := worktreePath(repo, in.Nome)
 			branch := "wt/" + in.Nome
+			meta.Root, meta.Branch = path, branch
 			if _, err := os.Stat(path); err == nil {
 				return tool.Fail("a pasta %s já existe. Escolha outro nome ou remova a worktree antiga (git worktree remove).", path)
 			}
-			if _, err := git(ctx, rt.opts.Project, "rev-parse", "--verify", "HEAD"); err != nil {
-				return tool.Fail("delegar precisa que o projeto seja um repositório git com pelo menos um commit, para criar a worktree: %v", err)
+			if _, err := git(ctx, repo, "rev-parse", "--verify", "HEAD"); err != nil {
+				hint := ""
+				if target == "" {
+					hint = " Se o repositório é outra pasta, dentro da pasta da sessão, passe o caminho dele em 'repositorio'."
+				}
+				return tool.Fail("delegar precisa que %s seja um repositório git com pelo menos um commit, para criar a worktree: %v.%s", repo, err, hint)
 			}
-			if _, err := git(ctx, rt.opts.Project, "worktree", "add", "-q", "-b", branch, path, "HEAD"); err != nil {
+			if _, err := git(ctx, repo, "worktree", "add", "-q", "-b", branch, path, "HEAD"); err != nil {
 				return tool.Fail("não foi possível criar a worktree: %v", err)
 			}
 
-			meta := AgentMeta{ID: in.Nome, Role: r.Name, Model: rt.opts.Config.Model(in.Modelo), Effort: in.Esforco,
-				Root: path, Branch: branch, Task: strings.TrimSpace(in.Tarefa), Status: StatusQueued}
-			a, err := rt.newAgent(meta, r, threadPreamble(meta, rt.opts.Project, rt.opts.Now()), nil)
+			a, err := rt.newAgent(meta, r, threadPreamble(meta, repo, rt.opts.Now()), nil)
 			if err != nil {
 				return tool.Fail("a worktree foi criada em %s, mas o thread não subiu: %v", path, err)
 			}
@@ -172,8 +186,12 @@ func (rt *Runtime) delegateTool() tool.Tool {
 			if err := rt.saveMeta(); err != nil {
 				return tool.Fail("o thread %s está %s, mas a sessão não foi gravada: %v", in.Nome, status, err)
 			}
-			launched := fmt.Sprintf("thread %s criado (agente %s, modelo %s, esforço %s) em %s, branch %s.",
-				in.Nome, r.Name, meta.Model, orDash(meta.Effort), path, branch)
+			from := ""
+			if target != "" {
+				from = ", a partir do repositório " + target
+			}
+			launched := fmt.Sprintf("thread %s criado (agente %s, modelo %s, esforço %s) em %s, branch %s%s.",
+				in.Nome, r.Name, meta.Model, orDash(meta.Effort), path, branch, from)
 			if status == StatusQueued {
 				return tool.OK("%s Está na fila (%s) e começa sozinho quando houver vaga e memória. O relatório chega por aguardar_threads.", launched, reason)
 			}
@@ -187,7 +205,7 @@ func (rt *Runtime) waitTool() tool.Tool {
 		Timeout int `json:"timeout_segundos"`
 	}
 	return tool.Tool{
-		Name: "aguardar_threads",
+		Name: waitThreadsTool,
 		Description: "Espera até algum thread terminar ou parar com uma pergunta, e devolve o relatório de cada thread terminado e a pergunta de cada thread parado que ainda não foram lidos. " +
 			"Thread parado com pergunta só volta a trabalhar quando você responde com continuar_thread. " +
 			"Se o tempo acabar antes, diz quem ainda está rodando: chame de novo para continuar esperando.",
@@ -362,6 +380,47 @@ func (rt *Runtime) listTool() tool.Tool {
 			return tool.OK("%s", rt.Report())
 		},
 	}
+}
+
+// targetRepo resolves the 'repositorio' given to delegar to the root of that
+// repository. The repository has to be inside the session's folder, symlinks
+// resolved: the host reviews and commits there, and its file tools stay in
+// that folder. Empty, or a path whose repository is the session's folder
+// itself, returns "": the session's folder, as before 'repositorio' existed.
+func targetRepo(ctx context.Context, ws *tool.Workspace, given string) (string, error) {
+	given = strings.TrimSpace(given)
+	if given == "" {
+		return "", nil
+	}
+	outside := func(what string) error {
+		return fmt.Errorf("%s fica fora da pasta da sessão (%s). delegar só trabalha em repositórios dentro dela, "+
+			"porque é você quem revisa e commita, e as suas ferramentas de arquivo ficam presas a essa pasta", what, ws.Root())
+	}
+	dir, err := ws.Resolve(given, true)
+	if errors.Is(err, tool.ErrOutsideWorkspace) {
+		return "", outside(fmt.Sprintf("o repositório %q", given))
+	}
+	if err != nil {
+		return "", fmt.Errorf("'repositorio' %q: %w", given, err)
+	}
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return "", fmt.Errorf("'repositorio' %q não é uma pasta que existe (%s)", given, dir)
+	}
+	top, err := git(ctx, dir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", fmt.Errorf("%s não é um repositório git: %w", dir, err)
+	}
+	root, err := ws.Resolve(top, true)
+	if errors.Is(err, tool.ErrOutsideWorkspace) {
+		return "", outside(fmt.Sprintf("%s pertence ao repositório %s, que", dir, top))
+	}
+	if err != nil {
+		return "", fmt.Errorf("raiz do repositório %s: %w", top, err)
+	}
+	if root == ws.Root() {
+		return "", nil
+	}
+	return root, nil
 }
 
 func roleNames(roles map[string]role.Role) []string {

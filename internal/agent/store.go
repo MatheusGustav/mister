@@ -39,7 +39,11 @@ type AgentMeta struct {
 	Model  string `json:"modelo"`
 	Effort string `json:"esforco,omitempty"`
 	// Root is the directory the agent works in.
-	Root   string `json:"pasta"`
+	Root string `json:"pasta"`
+	// Repo is the repository a thread's worktree came from, when it is not the
+	// session's folder. Empty is the session's folder, as in sessions saved
+	// before delegar took a repository.
+	Repo   string `json:"repositorio,omitempty"`
 	Branch string `json:"branch,omitempty"`
 	Task   string `json:"tarefa,omitempty"`
 	Status string `json:"status"`
