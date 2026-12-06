@@ -197,7 +197,9 @@ func buildParams(req provider.Request) (sdk.BetaMessageNewParams, error) {
 	}
 
 	for i, m := range req.Messages {
-		converted, err := messageParam(m)
+		// After pause_turn the answer goes back as the last message, and the API
+		// resumes the server tool call it left pending there.
+		converted, err := messageParam(m, i == len(req.Messages)-1)
 		if err != nil {
 			return params, fmt.Errorf("mensagem %d do histórico: %w", i, err)
 		}
@@ -251,9 +253,60 @@ func webSearchParam(model string, maxUses int) sdk.BetaToolUnionParam {
 	return sdk.BetaToolUnionParam{OfWebSearchTool20260209: &sdk.BetaWebSearchTool20260209Param{MaxUses: uses}}
 }
 
-func messageParam(m provider.Message) (*sdk.BetaMessageParam, error) {
-	blocks := make([]sdk.BetaContentBlockParamUnion, 0, len(m.Blocks))
+// rawHead is the part of a native block that says what it is and what it answers.
+type rawHead struct {
+	Type      string `json:"type"`
+	ID        string `json:"id"`
+	ToolUseID string `json:"tool_use_id"`
+}
+
+func readHead(raw json.RawMessage) rawHead {
+	var head rawHead
+	_ = json.Unmarshal(raw, &head)
+	return head
+}
+
+// unansweredServerTools lists the server_tool_use blocks of a message this
+// provider wrote that have no *_tool_result in the same message. That happens
+// when the API stops for the client tools before running its own; the API then
+// refuses the whole history while the call stays there without its result.
+func unansweredServerTools(m provider.Message) map[int]bool {
+	if m.Provider != Name || m.Role != provider.RoleAssistant {
+		return nil
+	}
+	answered := map[string]bool{}
 	for _, b := range m.Blocks {
+		if head := readHead(b.Raw); strings.HasSuffix(head.Type, "_tool_result") && head.ToolUseID != "" {
+			answered[head.ToolUseID] = true
+		}
+	}
+	var drop map[int]bool
+	for i, b := range m.Blocks {
+		if b.Type != provider.BlockOpaque {
+			continue
+		}
+		if head := readHead(b.Raw); head.Type == "server_tool_use" && !answered[head.ID] {
+			if drop == nil {
+				drop = map[int]bool{}
+			}
+			drop[i] = true
+		}
+	}
+	return drop
+}
+
+// messageParam converts one message of the history. keepPending keeps the
+// server tool calls that have no result yet: true only for the last message.
+func messageParam(m provider.Message, keepPending bool) (*sdk.BetaMessageParam, error) {
+	blocks := make([]sdk.BetaContentBlockParamUnion, 0, len(m.Blocks))
+	var drop map[int]bool
+	if !keepPending {
+		drop = unansweredServerTools(m)
+	}
+	for i, b := range m.Blocks {
+		if drop[i] {
+			continue
+		}
 		if len(b.Raw) > 0 && m.Provider == Name {
 			var native sdk.BetaContentBlockParamUnion
 			if err := json.Unmarshal(b.Raw, &native); err != nil {

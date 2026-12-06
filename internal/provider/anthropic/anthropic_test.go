@@ -346,6 +346,136 @@ func TestClient_Complete_MessagesFromAnotherProvider(t *testing.T) {
 	}
 }
 
+func opaque(raw string) provider.Block {
+	return provider.Block{Type: provider.BlockOpaque, Raw: json.RawMessage(raw)}
+}
+
+func toolUse(id string) provider.Block {
+	return provider.Block{
+		Type: provider.BlockToolUse, ToolUseID: id, ToolName: "editar_arquivo", Input: json.RawMessage(`{"caminho":"a"}`),
+		Raw: json.RawMessage(`{"type":"tool_use","id":"` + id + `","name":"editar_arquivo","input":{"caminho":"a"}}`),
+	}
+}
+
+// sentMessages sends the history and returns the messages that went to the API.
+func sentMessages(t *testing.T, history ...provider.Message) []any {
+	t.Helper()
+	api := &fakeAPI{stream: toolUseStream()}
+	req := baseRequest()
+	req.Messages = append(req.Messages, history...)
+	if _, err := api.client(t).Complete(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	return api.requests[0].body["messages"].([]any)
+}
+
+func contentTypes(message any) []string {
+	var types []string
+	for _, b := range message.(map[string]any)["content"].([]any) {
+		block := b.(map[string]any)
+		types = append(types, block["type"].(string)+":"+firstString(block, "id", "tool_use_id"))
+	}
+	return types
+}
+
+func firstString(block map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if s, ok := block[k].(string); ok {
+			return s
+		}
+	}
+	return ""
+}
+
+// The shape of the history that broke a session: the API stopped for the
+// client tools with a sandbox call still pending, and refused every request
+// after it while that call had no result.
+func TestClient_Complete_DropsUnansweredServerToolUse(t *testing.T) {
+	t.Parallel()
+	messages := sentMessages(t,
+		provider.Message{Role: provider.RoleAssistant, Provider: Name, Blocks: []provider.Block{
+			opaque(`{"type":"thinking","thinking":"vou editar","signature":"sig"}`),
+			toolUse("toolu_a"),
+			toolUse("toolu_b"),
+			toolUse("toolu_c"),
+			opaque(`{"type":"server_tool_use","id":"srvtoolu_1","name":"bash_code_execution","input":{"command":"ls"}}`),
+		}},
+		provider.Message{Role: provider.RoleUser, Blocks: []provider.Block{
+			provider.ToolResult("toolu_a", "ok", false),
+			provider.ToolResult("toolu_b", "ok", false),
+			provider.ToolResult("toolu_c", "ok", false),
+		}},
+	)
+	if len(messages) != 3 {
+		t.Fatalf("quero 3 mensagens, vieram %d", len(messages))
+	}
+	got := strings.Join(contentTypes(messages[1]), ",")
+	if want := "thinking:,tool_use:toolu_a,tool_use:toolu_b,tool_use:toolu_c"; got != want {
+		t.Errorf("assistente enviado = %s\nquero %s", got, want)
+	}
+}
+
+func TestClient_Complete_KeepsAnsweredServerToolUse(t *testing.T) {
+	t.Parallel()
+	messages := sentMessages(t,
+		provider.Message{Role: provider.RoleAssistant, Provider: Name, Blocks: []provider.Block{
+			opaque(`{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"go"}}`),
+			opaque(`{"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[]}`),
+			opaque(`{"type":"server_tool_use","id":"srvtoolu_2","name":"bash_code_execution","input":{"command":"ls"}}`),
+			opaque(`{"type":"bash_code_execution_tool_result","tool_use_id":"srvtoolu_2","content":{"type":"bash_code_execution_result","stdout":"","stderr":"","return_code":0,"content":[]}}`),
+			opaque(`{"type":"server_tool_use","id":"srvtoolu_3","name":"bash_code_execution","input":{"command":"pwd"}}`),
+			{Type: provider.BlockText, Text: "Achei.", Raw: json.RawMessage(`{"type":"text","text":"Achei."}`)},
+		}},
+		provider.UserText("e agora?"),
+	)
+	got := strings.Join(contentTypes(messages[1]), ",")
+	want := "server_tool_use:srvtoolu_1,web_search_tool_result:srvtoolu_1," +
+		"server_tool_use:srvtoolu_2,bash_code_execution_tool_result:srvtoolu_2,text:"
+	if got != want {
+		t.Errorf("assistente enviado = %s\nquero %s", got, want)
+	}
+}
+
+// After pause_turn the answer goes back as the last message and the API
+// resumes the server tool call left pending in it.
+func TestClient_Complete_PausedAnswerKeepsPendingServerToolUse(t *testing.T) {
+	t.Parallel()
+	messages := sentMessages(t,
+		provider.Message{Role: provider.RoleAssistant, Provider: Name, Blocks: []provider.Block{
+			opaque(`{"type":"thinking","thinking":"vou rodar","signature":"sig"}`),
+			opaque(`{"type":"server_tool_use","id":"srvtoolu_1","name":"bash_code_execution","input":{"command":"ls"}}`),
+		}},
+	)
+	if len(messages) != 2 {
+		t.Fatalf("quero 2 mensagens, vieram %d", len(messages))
+	}
+	got := strings.Join(contentTypes(messages[1]), ",")
+	if want := "thinking:,server_tool_use:srvtoolu_1"; got != want {
+		t.Errorf("assistente enviado = %s\nquero %s", got, want)
+	}
+}
+
+func TestClient_Complete_OnlyUnansweredServerToolUseSendsNoMessage(t *testing.T) {
+	t.Parallel()
+	messages := sentMessages(t,
+		provider.Message{Role: provider.RoleAssistant, Provider: Name, Blocks: []provider.Block{
+			opaque(`{"type":"server_tool_use","id":"srvtoolu_1","name":"bash_code_execution","input":{"command":"ls"}}`),
+		}},
+		provider.UserText("continue"),
+	)
+	for i, m := range messages {
+		if content := m.(map[string]any)["content"].([]any); len(content) == 0 {
+			t.Errorf("mensagem %d foi vazia", i)
+		}
+		if m.(map[string]any)["role"] == "assistant" {
+			t.Errorf("a mensagem do assistente sem nada a enviar deveria ficar de fora: %v", m)
+		}
+	}
+	if len(messages) != 2 {
+		t.Errorf("quero as 2 mensagens do usuário, vieram %d", len(messages))
+	}
+}
+
 func TestClient_Complete_ModelVariations(t *testing.T) {
 	t.Parallel()
 	api := &fakeAPI{stream: toolUseStream()}
