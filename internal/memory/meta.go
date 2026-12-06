@@ -56,6 +56,10 @@ func splitHeader(text string) (meta Meta, body string, ok bool) {
 		// An opening fence with no closing one is text, not a header.
 		return Meta{}, text, false
 	}
+	if !looksLikeHeader(header) {
+		// A rule or a block between two --- lines, written by hand.
+		return Meta{}, text, false
+	}
 	for _, line := range strings.Split(header, "\n") {
 		key, value, found := strings.Cut(line, ":")
 		value = strings.TrimSpace(value)
@@ -82,6 +86,25 @@ func splitHeader(text string) (meta Meta, body string, ok bool) {
 		}
 	}
 	return meta, body, true
+}
+
+// looksLikeHeader: every line is "key: value" and one of the keys is known.
+func looksLikeHeader(header string) bool {
+	known := false
+	for _, line := range strings.Split(header, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		key, _, found := strings.Cut(line, ":")
+		key = strings.TrimSpace(key)
+		if !found || key == "" || strings.ContainsAny(key, " \t") {
+			return false
+		}
+		if key == "criada" || key == "atualizada" || key == "projetos" || key == "autores" {
+			known = true
+		}
+	}
+	return known
 }
 
 // parseList reads a list written as a JSON array, or as [a, b] by hand.

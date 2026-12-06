@@ -137,6 +137,13 @@ func TestSplitHeader(t *testing.T) {
 	if _, body, ok := splitHeader("# Só texto\n"); ok || body != "# Só texto\n" {
 		t.Error("nota sem cabeçalho")
 	}
+	steps := "---\nPasso 1\n\nPasso 2\n---\n# Título\n"
+	if _, body, ok := splitHeader(steps); ok || body != steps {
+		t.Errorf("texto entre duas linhas --- escrito à mão não é cabeçalho: ok=%v body=%q", ok, body)
+	}
+	if _, _, ok := splitHeader("---\ntitulo: x\n---\ntexto\n"); ok {
+		t.Error("sem nenhuma chave conhecida não é cabeçalho")
+	}
 }
 
 func TestStore_HeaderStaysOutOfTheEmbedding(t *testing.T) {
