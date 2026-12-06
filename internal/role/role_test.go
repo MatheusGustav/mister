@@ -167,8 +167,15 @@ func TestLoad_DirectoriesOverrideAndAdd(t *testing.T) {
 func TestSystem(t *testing.T) {
 	t.Parallel()
 	r := Role{Instructions: "instruções do agente"}
-	if got := System(r, "", "  \n"); got != "instruções do agente" {
-		t.Errorf("sem regras, quero só as instruções: %q", got)
+	none := "instruções do agente\n\n# Regras do dono\n\nNenhuma: o arquivo de regras do dono (~/.mister/AGENTS.md) não existe ou está vazio." +
+		"\n\n# Regras do projeto\n\nNenhuma: o projeto não tem AGENTS.md na raiz, ou ele está vazio."
+	for _, c := range [][2]string{{"", ""}, {"  \n", "\t \n"}} {
+		if got := System(r, c[0], c[1]); got != none {
+			t.Errorf("System(%q, %q) = %q\nquero %q", c[0], c[1], got, none)
+		}
+	}
+	if got := System(r, "regra", ""); !strings.Contains(got, "# Regras do dono\n\nregra\n\n# Regras do projeto\n\nNenhuma: o projeto") {
+		t.Errorf("só o dono com regras: %q", got)
 	}
 	got := System(r, "regra do dono\n", "regra do projeto")
 	want := "instruções do agente\n\n# Regras do dono\n\nregra do dono\n\n# Regras do projeto\n\nregra do projeto"

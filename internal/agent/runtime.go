@@ -144,7 +144,7 @@ func NewRuntime(ctx context.Context, opts Options) (*Runtime, error) {
 	}
 	meta := AgentMeta{ID: HostID, Role: r.Name, Model: opts.Config.Model(model), Effort: r.Effort,
 		Root: opts.Project, Branch: currentBranch(ctx, opts.Project), Status: StatusIdle}
-	preamble := fmt.Sprintf("Projeto: %s\nBranch: %s\nData: %s", meta.Root, orDash(meta.Branch), opts.Now().Format("02/01/2006"))
+	preamble := hostPreamble(meta, meta.Branch != "" || isGitRepo(ctx, opts.Project), opts.Now())
 	host, err := rt.newAgent(meta, r, preamble, rt.hostNotices)
 	if err != nil {
 		return nil, err
@@ -152,6 +152,22 @@ func NewRuntime(ctx context.Context, opts Options) (*Runtime, error) {
 	meta.Prefix = host.prefix()
 	rt.host, rt.hostMeta = host, meta
 	return rt, nil
+}
+
+// hostPreamble tells the host where it works, with which model and on which
+// date. Without a branch there are two cases, and delegating fails in both:
+// a repository with no commit yet, or a folder that is no repository at all.
+// inRepo says which one; it is ignored when there is a branch.
+func hostPreamble(meta AgentMeta, inRepo bool, now time.Time) string {
+	git := "Branch: " + meta.Branch
+	switch {
+	case meta.Branch != "":
+	case inRepo:
+		git = "Git: repositório sem nenhum commit (delegar precisa de pelo menos um)"
+	default:
+		git = "Git: a pasta não é um repositório git (delegar não funciona daqui)"
+	}
+	return fmt.Sprintf("Projeto: %s\n%s\nModelo: %s\nData: %s", meta.Root, git, meta.Model, now.Format("02/01/2006"))
 }
 
 // newAgent builds an agent of a role confined to meta.Root.
@@ -569,8 +585,8 @@ var threadNameRe = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 // threadHeader tells a thread where it works. It opens the thread's first
 // message, before the task.
 func threadHeader(meta AgentMeta, project string, now time.Time) string {
-	return fmt.Sprintf("Pasta: %s (branch %s)\nProjeto principal: %s (não mexa nele)\nData: %s",
-		meta.Root, orDash(meta.Branch), project, now.Format("02/01/2006"))
+	return fmt.Sprintf("Pasta: %s (branch %s)\nProjeto principal: %s (não mexa nele)\nModelo: %s\nData: %s",
+		meta.Root, orDash(meta.Branch), project, meta.Model, now.Format("02/01/2006"))
 }
 
 // threadPreamble is what a thread keeps word for word through a compaction:
@@ -696,6 +712,13 @@ func currentBranch(ctx context.Context, dir string) string {
 		return ""
 	}
 	return branch
+}
+
+// isGitRepo reports whether dir is inside a git work tree, with or without
+// commits.
+func isGitRepo(ctx context.Context, dir string) bool {
+	out, err := git(ctx, dir, "rev-parse", "--is-inside-work-tree")
+	return err == nil && out == "true"
 }
 
 // worktreePath is where the worktree of a thread lives: beside the project.

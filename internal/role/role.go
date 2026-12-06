@@ -152,18 +152,24 @@ func splitList(value string) []string {
 }
 
 // System builds the fixed prompt of a role: its instructions followed by the
-// owner's rules and the project's rules. Agents of the same role in the same
-// project get the same text, byte for byte, so they share the prompt cache.
+// owner's rules and the project's rules. An empty set of rules still gets its
+// section, saying there is none, so the agent knows nothing was lost. Agents
+// of the same role in the same project get the same text, byte for byte, so
+// they share the prompt cache.
 func System(r Role, ownerRules, projectRules string) string {
 	var b strings.Builder
 	b.WriteString(r.Instructions)
+	b.WriteString("\n\n# Regras do dono\n\n")
 	if rules := strings.TrimSpace(ownerRules); rules != "" {
-		b.WriteString("\n\n# Regras do dono\n\n")
 		b.WriteString(rules)
+	} else {
+		b.WriteString("Nenhuma: o arquivo de regras do dono (~/.mister/AGENTS.md) não existe ou está vazio.")
 	}
+	b.WriteString("\n\n# Regras do projeto\n\n")
 	if rules := strings.TrimSpace(projectRules); rules != "" {
-		b.WriteString("\n\n# Regras do projeto\n\n")
 		b.WriteString(rules)
+	} else {
+		b.WriteString("Nenhuma: o projeto não tem AGENTS.md na raiz, ou ele está vazio.")
 	}
 	return b.String()
 }

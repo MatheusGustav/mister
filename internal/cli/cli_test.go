@@ -226,7 +226,7 @@ func TestRoles_ListsNativeAndCustom(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := prov.requests[0]
-	if req.System != "Você só escreve documentação." || req.Model != "claude-sonnet-5-5" || len(req.Tools) != 2 {
+	if !strings.HasPrefix(req.System, "Você só escreve documentação.\n\n# Regras do dono") || req.Model != "claude-sonnet-5-5" || len(req.Tools) != 2 {
 		t.Errorf("o agente novo não foi aplicado: system=%q model=%q tools=%d", req.System, req.Model, len(req.Tools))
 	}
 	if _, _, err := run(t, fakeDeps(prov), "", "--agent", "fantasma"); err == nil {
