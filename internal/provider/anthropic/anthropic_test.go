@@ -10,7 +10,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	sdk "github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
@@ -460,5 +462,78 @@ func TestClient_Complete_ToolResultWithImages(t *testing.T) {
 			source["data"] != base64.StdEncoding.EncodeToString([]byte(want.data)) {
 			t.Errorf("imagem %d inesperada: %v", i, block)
 		}
+	}
+}
+
+// hangingAPI starts an answer and then goes quiet, without closing, for the
+// first hangs requests; the ones after get the whole stream.
+func hangingAPI(t *testing.T, hangs int, stream string) (*Client, *atomic.Int32) {
+	t.Helper()
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		if int(calls.Add(1)) <= hangs {
+			_, _ = io.WriteString(w, sse(messageStart))
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+			return
+		}
+		_, _ = io.WriteString(w, stream)
+	}))
+	t.Cleanup(srv.Close)
+	c := NewWithOptions(option.WithBaseURL(srv.URL), option.WithAPIKey("chave-de-teste"), option.WithMaxRetries(0))
+	c.stall = 50 * time.Millisecond
+	return c, &calls
+}
+
+func TestClient_Complete_HungAnswerIsAskedAgain(t *testing.T) {
+	t.Parallel()
+	client, calls := hangingAPI(t, 1, toolUseStream())
+	var streamed strings.Builder
+	req := baseRequest()
+	req.OnText = func(delta string) { streamed.WriteString(delta) }
+
+	resp, err := client.Complete(context.Background(), req)
+	if err != nil {
+		t.Fatalf("a segunda tentativa devia dar certo: %v", err)
+	}
+	if calls.Load() != 2 {
+		t.Errorf("pedidos = %d, quero 2", calls.Load())
+	}
+	if resp.Message.Text() != "Vou ler." {
+		t.Errorf("resposta = %q", resp.Message.Text())
+	}
+	if !strings.Contains(streamed.String(), "a resposta travou") {
+		t.Errorf("a tela não avisou da nova tentativa: %q", streamed.String())
+	}
+}
+
+func TestClient_Complete_GivesUpOnAnAnswerThatKeepsHanging(t *testing.T) {
+	t.Parallel()
+	client, calls := hangingAPI(t, 99, toolUseStream())
+
+	_, err := client.Complete(context.Background(), baseRequest())
+	if !errors.Is(err, ErrStalled) {
+		t.Fatalf("erro = %v, quero ErrStalled", err)
+	}
+	if calls.Load() != stallAttempts {
+		t.Errorf("pedidos = %d, quero %d", calls.Load(), stallAttempts)
+	}
+}
+
+func TestClient_Complete_CancelIsNotAStall(t *testing.T) {
+	t.Parallel()
+	client, calls := hangingAPI(t, 99, toolUseStream())
+	client.stall = time.Minute
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	_, err := client.Complete(ctx, baseRequest())
+	if err == nil || errors.Is(err, ErrStalled) {
+		t.Fatalf("cancelar devia dar erro de cancelamento, não de travamento: %v", err)
+	}
+	if calls.Load() != 1 {
+		t.Errorf("cancelado não deve pedir de novo: %d pedidos", calls.Load())
 	}
 }

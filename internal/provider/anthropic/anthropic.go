@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	sdk "github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
@@ -25,8 +26,24 @@ const (
 // ErrNoAPIKey is returned when the API key is not in the environment.
 var ErrNoAPIKey = errors.New("falta a chave da API: defina a variável de ambiente " + APIKeyEnv)
 
+// A streamed answer that goes quiet this long is given up. The API sends
+// events, pings included, every few seconds while it works, so silence means
+// a connection that hung without closing: without this limit the agent would
+// wait forever, holding its place among the threads. The limit is on silence,
+// not on the whole answer, which may rightly take long.
+const (
+	stallTimeout = 2 * time.Minute
+	// stallAttempts counts the first try: a hung answer is tried once more.
+	stallAttempts = 2
+)
+
+// ErrStalled is the error of an answer that stopped arriving.
+var ErrStalled = errors.New("a API parou de mandar a resposta")
+
 type Client struct {
 	api sdk.Client
+	// stall overrides stallTimeout; zero keeps it.
+	stall time.Duration
 }
 
 // New builds a client that reads the key from ANTHROPIC_API_KEY.
@@ -81,12 +98,35 @@ func (c *Client) Complete(ctx context.Context, req provider.Request) (*provider.
 	if err != nil {
 		return nil, err
 	}
+	for attempt := 1; ; attempt++ {
+		resp, err := c.stream(ctx, params, req)
+		if !errors.Is(err, ErrStalled) || attempt == stallAttempts || ctx.Err() != nil {
+			return resp, err
+		}
+		// Part of the answer may already be on the screen.
+		if req.OnText != nil {
+			req.OnText("\n[a resposta travou; pedindo de novo]\n")
+		}
+	}
+}
+
+// stream makes one streamed request, given up after stall of silence.
+func (c *Client) stream(ctx context.Context, params sdk.BetaMessageNewParams, req provider.Request) (*provider.Response, error) {
+	stall := c.stall
+	if stall <= 0 {
+		stall = stallTimeout
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	watchdog := time.AfterFunc(stall, func() { cancel(ErrStalled) })
+	defer watchdog.Stop()
 
 	stream := c.api.Beta.Messages.NewStreaming(ctx, params)
 	defer stream.Close()
 
 	var msg sdk.BetaMessage
 	for stream.Next() {
+		watchdog.Reset(stall)
 		event := stream.Current()
 		if err := msg.Accumulate(event); err != nil {
 			return nil, fmt.Errorf("montando a resposta da anthropic: %w", err)
@@ -105,6 +145,12 @@ func (c *Client) Complete(ctx context.Context, req provider.Request) (*provider.
 				req.OnWebSearch(json.RawMessage(search.JSON.Input.Raw()))
 			}
 		}
+	}
+	// Checked before the stream error: a cut connection may end the stream
+	// without one, and a half answer must not pass as whole.
+	watchdog.Stop()
+	if errors.Is(context.Cause(ctx), ErrStalled) {
+		return nil, fmt.Errorf("%w: %s sem mandar nada", ErrStalled, stall)
 	}
 	if err := stream.Err(); err != nil {
 		return nil, describeError(err)
