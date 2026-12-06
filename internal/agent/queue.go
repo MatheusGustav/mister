@@ -112,7 +112,8 @@ func (rt *Runtime) pump() {
 
 		fresh := next.agent.Stats().Messages == 0
 		var (
-			ctx           context.Context
+			runCtx        context.Context
+			cancel        context.CancelFunc
 			header, input string
 			moved         bool
 		)
@@ -122,11 +123,14 @@ func (rt *Runtime) pump() {
 				return
 			}
 			rt.queue = rt.queue[1:]
-			// Running from here, so enqueue refuses it before start runs; the
-			// cancel of an earlier run must not pass for this one's.
+			// Running from here, so enqueue refuses it before start runs, and
+			// with its cancel already: a stop pressed now stops this run.
+			// The thread outlives the tool call that launched it; Close
+			// cancels it.
 			next.meta.Status = StatusRunning
-			next.cancel = nil
-			ctx, input = next.queuedCtx, next.meta.Pending
+			runCtx, cancel = context.WithCancel(context.WithoutCancel(next.queuedCtx))
+			next.cancel = cancel
+			input = next.meta.Pending
 			next.queuedCtx = nil
 			if fresh {
 				header = threadHeader(next.meta, rt.opts.Project, rt.opts.Now())
@@ -135,7 +139,7 @@ func (rt *Runtime) pump() {
 		if moved {
 			continue
 		}
-		rt.start(ctx, next, header, input)
+		rt.start(runCtx, cancel, next, header, input)
 	}
 }
 

@@ -410,16 +410,13 @@ func (rt *Runtime) hostNotices() []string {
 	return out
 }
 
-// start runs one turn of a thread in a new goroutine: header and input are
-// what Agent.RunWith receives. The goroutine ends when
-// the turn ends or the context is cancelled; the result stays in the thread
-// table and the events channel wakes the host.
-func (rt *Runtime) start(ctx context.Context, t *thread, header, input string) {
-	// The thread outlives the tool call that launched it; Close cancels it.
-	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+// start runs one turn of a thread in a new goroutine, in runCtx, which cancel
+// ends: header and input are what Agent.RunWith receives. The goroutine ends
+// when the turn ends or the context is cancelled; the result stays in the
+// thread table and the events channel wakes the host.
+func (rt *Runtime) start(runCtx context.Context, cancel context.CancelFunc, t *thread, header, input string) {
 	var id string
 	rt.locked(func() {
-		t.cancel = cancel
 		t.meta.Status = StatusRunning
 		t.meta.Report = ""
 		t.meta.Pending = ""
