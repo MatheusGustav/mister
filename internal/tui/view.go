@@ -142,7 +142,7 @@ func (m *Model) viewBar() []string {
 	if m.screen == scrThread {
 		for _, t := range m.threads {
 			if t.ID == m.threadID {
-				right = []seg{dim(fmt.Sprintf("%s · %s · %s", elapsed(t), formatBytes(uint64(t.Stats.HistoryBytes)), homeShort(t.Root)))}
+				right = []seg{dim(fmt.Sprintf("%s · %s · %s", elapsed(t), agent.FormatBytes(uint64(t.Stats.HistoryBytes)), homeShort(t.Root)))}
 			}
 		}
 	} else {
@@ -511,7 +511,7 @@ func (m *Model) viewStart(height int) []string {
 	free := m.opts.Runtime.MaxThreads() - m.runningThreads()
 	ceiling := "sem teto de memória"
 	if m.memLimit > 0 {
-		ceiling = "teto de memória " + formatBytes(m.memLimit)
+		ceiling = "teto de memória " + agent.FormatBytes(m.memLimit)
 	}
 	out = append(out, center(dim(fmt.Sprintf("%d memórias · %d vagas livres · %s", m.noteCount, free, ceiling))))
 	out = append(out, blank(w))

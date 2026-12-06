@@ -11,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/MatheusGustav/mister/internal/agent"
+	"github.com/MatheusGustav/mister/internal/memory"
 )
 
 // command is one entry of the drawer.
@@ -131,8 +132,8 @@ func fuzzy(name, query string) (int, bool) {
 	if query == "" {
 		return 0, true
 	}
-	name = strings.ToLower(foldAccents(name))
-	query = strings.ToLower(foldAccents(query))
+	name = strings.ToLower(memory.FoldAccents(name))
+	query = strings.ToLower(memory.FoldAccents(query))
 	score, last := 0, -2
 	n := []rune(name)
 	j := 0
@@ -163,10 +164,6 @@ func fuzzy(name, query string) (int, bool) {
 	}
 	return score, true
 }
-
-var accentFold = strings.NewReplacer("á", "a", "à", "a", "â", "a", "ã", "a", "é", "e", "ê", "e", "í", "i", "ó", "o", "ô", "o", "õ", "o", "ú", "u", "ç", "c")
-
-func foldAccents(s string) string { return accentFold.Replace(s) }
 
 // atWord returns the word after @ the cursor is in.
 func atWord(ed *editor) (string, bool) {
@@ -315,23 +312,30 @@ func (d *drawer) used(name string) {
 	d.recent = keep
 }
 
+// commandByPrefix completes a command from its beginning: /mem finds
+// /memoria. Scattered letters do not: /sr must not run /sair.
+func commandByPrefix(name string) string {
+	for _, it := range filterCommands(name) {
+		for _, c := range commands {
+			if c.name != it.value {
+				continue
+			}
+			for _, n := range append([]string{c.name}, c.aliases...) {
+				if strings.HasPrefix(memory.FoldAccents(n), name) {
+					return c.name
+				}
+			}
+		}
+	}
+	return name
+}
+
 // command runs a / command.
 func (m *Model) command(text string) tea.Cmd {
 	fields := strings.Fields(text)
-	name := strings.ToLower(foldAccents(fields[0]))
+	name := strings.ToLower(memory.FoldAccents(fields[0]))
 	args := fields[1:]
-	// The beginning is enough: /mem finds /memoria.
-	if items := filterCommands(name); len(items) > 0 {
-		exact := false
-		for _, c := range commands {
-			if c.name == name {
-				exact = true
-			}
-		}
-		if !exact {
-			name = items[0].value
-		}
-	}
+	name = commandByPrefix(name)
 	m.drawer.used(name)
 	host := m.conv(agent.HostID)
 	info := func(text string) {
@@ -385,9 +389,9 @@ func (m *Model) command(text string) tea.Cmd {
 		}
 		return m.ask(fmt.Sprintf("Tire um print de %s no tamanho %s e me diga o que viu.", args[0], size))
 	case "/memoria":
-		m.openMemory()
+		return m.openMemory()
 	case "/lembrar":
-		m.remember(strings.Join(args, " "))
+		return m.remember(strings.Join(args, " "))
 	case "/papel":
 		meta, _ := rt.HostInfo()
 		info(fmt.Sprintf("O host roda com o papel %s. Papéis disponíveis: %s. Para trocar o papel do host, abra o Mister com --agente <papel>; as threads usam o papel que o host escolher ao delegar.",

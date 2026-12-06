@@ -294,7 +294,7 @@ func (a *Agent) runWith(ctx context.Context, header, input string) (string, erro
 			}
 		}
 
-		resp, err := a.provider.Complete(ctx, a.request(a.snapshot()))
+		resp, err := a.complete(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
 				// Best effort: the cancellation is what the caller hears about.
@@ -424,6 +424,26 @@ func (a *Agent) request(messages []provider.Message) provider.Request {
 		}
 	}
 	return req
+}
+
+// complete asks for the next answer. The provider's own searches end with
+// it, so they get their result then.
+func (a *Agent) complete(ctx context.Context) (*provider.Response, error) {
+	req := a.request(a.snapshot())
+	var searches []tool.Call
+	if show := req.OnWebSearch; show != nil && a.hooks.OnToolResult != nil {
+		req.OnWebSearch = func(input json.RawMessage) {
+			searches = append(searches, tool.Call{Name: WebSearchTool, Input: input})
+			show(input)
+		}
+	}
+	resp, err := a.provider.Complete(ctx, req)
+	if err == nil {
+		for _, call := range searches {
+			a.hooks.OnToolResult(a.set.ID, call, tool.Result{Content: "pesquisa feita pelo provedor"})
+		}
+	}
+	return resp, err
 }
 
 // runTools executes the calls of one model answer and returns the results in

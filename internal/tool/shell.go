@@ -179,6 +179,17 @@ func ShellTools(limits ShellLimits) []Tool {
 	}
 }
 
+// RunShell runs a command line in dir the way the shell tool does: its own
+// process group, the default timeout and a capped output.
+func RunShell(ctx context.Context, dir, command string) Result {
+	ws, err := NewWorkspace(dir)
+	if err != nil {
+		return Fail("não foi possível rodar o comando: %v", err)
+	}
+	limits := DefaultShellLimits()
+	return runShell(ctx, &Env{Workspace: ws}, shellInput{Comando: command}, limits.DefaultTimeout, limits.DefaultTimeout, limits.MaxOutput)
+}
+
 func runShell(ctx context.Context, env *Env, in shellInput, defaultTimeout, maxTimeout time.Duration, maxOutput int) Result {
 	if strings.TrimSpace(in.Comando) == "" {
 		return Fail("'comando' veio vazio. Informe a linha de shell a rodar.")

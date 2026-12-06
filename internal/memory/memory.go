@@ -108,6 +108,9 @@ var accents = strings.NewReplacer(
 	"ç", "c", "ñ", "n",
 )
 
+// FoldAccents takes the accents out of the letters of text.
+func FoldAccents(text string) string { return accents.Replace(text) }
+
 // Slug is the file name of a note: no accents, lowercase, hyphens. Writing a
 // note and resolving a [[link]] go through it, so both reach the same file.
 func Slug(title string) string {

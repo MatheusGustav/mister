@@ -288,15 +288,23 @@ func TestAgent_Run_ShowsTheProvidersWebSearch(t *testing.T) {
 		req.OnWebSearch(json.RawMessage(`{"query":"go 1.27"}`))
 		return say("achei"), nil
 	})
-	var calls []string
+	var calls, results []string
 	h.agent.hooks.OnToolCall = func(id string, call tool.Call) {
 		calls = append(calls, id+" "+call.Name+" "+string(call.Input))
+	}
+	h.agent.hooks.OnToolResult = func(id string, call tool.Call, res tool.Result) {
+		if !res.IsError {
+			results = append(results, id+" "+call.Name+" "+string(call.Input))
+		}
 	}
 	if _, err := h.agent.Run(context.Background(), "pesquise"); err != nil {
 		t.Fatal(err)
 	}
 	if len(calls) != 1 || calls[0] != `teste pesquisar_web {"query":"go 1.27"}` {
 		t.Errorf("chamadas mostradas = %q", calls)
+	}
+	if len(results) != 1 || results[0] != calls[0] {
+		t.Errorf("a pesquisa termina com a resposta: resultados = %q", results)
 	}
 }
 

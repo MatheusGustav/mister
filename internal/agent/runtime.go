@@ -579,7 +579,7 @@ func (rt *Runtime) Report() string {
 		}
 		s := a.Stats()
 		fmt.Fprintf(&b, "  memória: histórico %s (pico %s) em %d mensagens; maior comando filho %s\n",
-			formatBytes(int64(s.HistoryBytes)), formatBytes(int64(s.PeakHistoryBytes)), s.Messages, formatBytes(s.PeakChildKB*1024))
+			FormatBytes(uint64(s.HistoryBytes)), FormatBytes(uint64(s.PeakHistoryBytes)), s.Messages, FormatBytes(uint64(s.PeakChildKB*1024)))
 		fmt.Fprintf(&b, "  contexto: %d tokens; %d pedidos, %d chamadas de ferramenta, %d compactações\n",
 			s.ContextTokens, s.Requests, s.ToolCalls, s.Compactions)
 		fmt.Fprintf(&b, "  tokens: entrada %d, saída %d, cache lido %d, cache gravado %d\n",
@@ -623,28 +623,30 @@ func (rt *Runtime) Report() string {
 	var mem runtime.MemStats
 	runtime.ReadMemStats(&mem)
 	fmt.Fprintf(&b, "processo: heap em uso %s, reservado do sistema %s, %d goroutines\n",
-		formatBytes(int64(mem.HeapInuse)), formatBytes(int64(mem.Sys)), runtime.NumGoroutine())
+		FormatBytes(uint64(mem.HeapInuse)), FormatBytes(uint64(mem.Sys)), runtime.NumGoroutine())
 	if limit := debug.SetMemoryLimit(-1); limit < math.MaxInt64 {
-		fmt.Fprintf(&b, "teto de memória: %s\n", formatBytes(limit))
+		fmt.Fprintf(&b, "teto de memória: %s\n", FormatBytes(uint64(limit)))
 	}
 	var queued int
 	rt.locked(func() { queued = len(rt.queue) })
 	fmt.Fprintf(&b, "fila de threads: %d esperando; um thread novo deve ocupar cerca de %s\n",
-		queued, formatBytes(int64(rt.threadNeed())))
+		queued, FormatBytes(uint64(rt.threadNeed())))
 	fmt.Fprintf(&b, "fila de comandos pesados: %d rodando, %d esperando (limite %d)\n",
 		rt.heavy.Running(), rt.heavy.Waiting(), rt.heavy.Limit())
 	return b.String()
 }
 
-func formatBytes(n int64) string {
+// FormatBytes writes a size the way the screens show it.
+func FormatBytes(n uint64) string {
 	switch {
+	case n >= 1<<30:
+		return strings.Replace(fmt.Sprintf("%.1f GB", float64(n)/(1<<30)), ".", ",", 1)
 	case n >= 1<<20:
-		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+		return fmt.Sprintf("%d MB", n>>20)
 	case n >= 1<<10:
-		return fmt.Sprintf("%.1f KB", float64(n)/(1<<10))
-	default:
-		return fmt.Sprintf("%d B", n)
+		return fmt.Sprintf("%d KB", n>>10)
 	}
+	return fmt.Sprintf("%d B", n)
 }
 
 func orDash(s string) string {

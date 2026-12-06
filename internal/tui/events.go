@@ -138,9 +138,18 @@ type (
 	tickMsg time.Time
 	// shellDoneMsg brings the output of a ! command.
 	shellDoneMsg struct {
-		command, output string
-		code            int
-		took            time.Duration
+		command string
+		res     tool.Result
+		took    time.Duration
+	}
+	// recalledMsg brings the notes of a memory line read away from the loop.
+	recalledMsg struct {
+		entry *entry
+		notes []recallNote
+	}
+	rememberedMsg struct {
+		text, name string
+		err        error
 	}
 	// redrawMsg asks for a frame while text streams in.
 	redrawMsg struct{}

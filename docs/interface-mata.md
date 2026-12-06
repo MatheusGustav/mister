@@ -291,7 +291,7 @@ autores: [mister, voce]
 - Pedido vindo de uma thread: o cartão aparece na conversa do host com a etiqueta da thread, e só ela espera; as outras seguem.
 - **Cartão (tela C8):** sobe logo acima do campo, como a gaveta. Um bloco `folha` só, com texto `chao`, sem amarelo. Linha 1: etiqueta ` pedido de permissão ` (folha sobre chao), a regra que pegou e, à direita, quem pediu (`host` ou `thread 3`) e a posição na fila (`1 de 2`). Depois: o que vai rodar, com o comando numa faixa `chao` com texto folha; o motivo em uma linha; o próximo pedido da fila, se houver; e as teclas `enter` aprova e roda, `esc` nega, `ctrl+o` mostra o comando inteiro.
 - Enquanto o cartão está aberto, a linha de trabalho mostra `◇ parado esperando permissão · 12 s · as outras threads seguem`, e a ferramenta no cartão de ferramentas aparece como ` ◇ terminal ` com `esperando você` em ouro.
-- O Enter só aprova com o campo vazio. Com texto no campo, o Enter envia a mensagem e o pedido continua esperando; o rodapé avisa isso.
+- O Enter só aprova com o campo vazio. Com texto no campo, o Enter envia a mensagem e o pedido continua esperando; o rodapé avisa isso. Na memória, com texto na busca, o Enter busca. Um Enter dado menos de 0,6 s depois que o cartão aparece não aprova: era para o que estava na tela.
 - Vários pedidos ao mesmo tempo formam uma fila e aparecem um por vez.
 
 ## 16. Decisões tomadas na implementação
@@ -325,7 +325,7 @@ Tomadas no branch `interface`, sem o dono por perto. Cada uma é fácil de rever
 - `/papel` e `/modelo` informam; trocar pede abrir com `--agente` ou `--modelo`.
 - `/custo` mostra tokens e cache, sem dinheiro: o preço muda com o modelo e o provedor.
 - `#` e `/lembrar` gravam com autor "você"; o título é feito das 6 primeiras palavras.
-- `!comando` roda `bash -c` na pasta do projeto por até 2 minutos, sem passar pelas regras (quem digitou é o usuário). A saída vai ao host junto com a próxima mensagem.
+- `!comando` roda `bash -c` na pasta do projeto por até 2 minutos, do mesmo jeito que o terminal do agente (o tempo esgotado derruba também os processos filhos, e a saída tem teto), sem passar pelas regras (quem digitou é o usuário). A saída vai ao host junto com a próxima mensagem.
 - Ctrl+C limpa o campo e, de novo em 2 s, sai, mesmo com o host trabalhando. Parar o host é com Esc.
 
 **Memória**
@@ -337,6 +337,7 @@ Tomadas no branch `interface`, sem o dono por perto. Cada uma é fácil de rever
 **Permissão**
 
 - O modo começa no automático. A lista de regras está em `internal/permission/rules.go` e erra para o lado de perguntar: apagar dentro da pasta de trabalho é livre, `/tmp` é livre para redirecionar saída, `pkill` por nome pergunta.
+- Caminho escrito com variável ou substituição (`$HOME/x`, `"$f"`, `$(pwd)`) pergunta quando é alvo de `rm`, `chmod` e parentes, redirecionamento ou `tee`: a regra não sabe para onde ele aponta. Decidido pelo dono; um classificador melhor fica para depois.
 - Um pedido por vez na tela; os outros esperam, e o cartão mostra "1 de N".
 - O chat de linha não tem como perguntar: nele, o que uma regra pega é recusado e o agente é avisado para mostrar o comando ao usuário.
 

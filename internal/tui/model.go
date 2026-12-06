@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
@@ -17,6 +16,7 @@ import (
 	"github.com/MatheusGustav/mister/internal/agent"
 	"github.com/MatheusGustav/mister/internal/memory"
 	"github.com/MatheusGustav/mister/internal/permission"
+	"github.com/MatheusGustav/mister/internal/tool"
 )
 
 // Options are what the interface needs from the chat.
@@ -139,7 +139,6 @@ func newModel(ctx context.Context, opts Options) *Model {
 	}
 	m.refreshThreads()
 	m.memUsed, m.memLimit = memoryUse()
-	m.countNotes()
 	if opts.Sessions != nil {
 		if sessions, err := opts.Sessions(); err == nil {
 			for _, s := range sessions {
@@ -162,7 +161,7 @@ func (m *Model) conv(id string) *conversation {
 }
 
 func (m *Model) Init() tea.Cmd {
-	return tea.Batch(tickCmd(), tea.RequestWindowSize)
+	return tea.Batch(tickCmd(), tea.RequestWindowSize, m.listNotes())
 }
 
 func tickCmd() tea.Cmd {
@@ -190,7 +189,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.paste(msg.Content)
 		return m, nil
 	case textMsg:
-		m.conv(msg.agent).text(m.who(msg.agent), msg.delta)
+		m.conv(msg.agent).text(m.who(msg.agent), plainText(msg.delta))
 		m.bump(msg.agent, len(msg.delta))
 		return m, nil
 	case toolCallMsg:
@@ -212,16 +211,26 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.notice(msg.agent, msg.text)
 		return m, nil
 	case recallMsg:
-		m.recall(msg.agent, msg.names)
 		if m.mem.used == nil {
 			m.mem.used = map[string]bool{}
 		}
 		for _, n := range msg.names {
 			m.mem.used[n] = true
 		}
+		return m, m.recall(msg.agent, msg.names)
+	case recalledMsg:
+		msg.entry.notes = msg.notes
+		msg.entry.touch()
 		return m, nil
+	case rememberedMsg:
+		return m, m.remembered(msg)
+	case memListMsg:
+		m.notesListed(msg)
+		return m, nil
+	case noteChangedMsg:
+		return m, m.noteChanged(msg)
 	case permAskMsg:
-		card := &permCard{req: msg.req, reply: msg.reply, at: time.Now()}
+		card := &permCard{req: msg.req, reply: msg.reply, at: time.Now(), shown: time.Now()}
 		if m.perm == nil {
 			m.perm = card
 		} else {
@@ -304,6 +313,8 @@ func (m *Model) shiftActivity() {
 }
 
 func (m *Model) setFlash(text string, d time.Duration) {
+	// Another notice takes the place of the question "parar todas?".
+	m.confirmAll = false
 	m.flash = text
 	m.flashUntil = time.Now().Add(d)
 }
@@ -344,25 +355,28 @@ func (m *Model) notice(id, text string) {
 	m.conv(id).add(&entry{kind: eNotice, at: time.Now(), text: text})
 }
 
-// recall puts the memory lines in the conversation.
-func (m *Model) recall(id string, names []string) {
-	var notes []recallNote
-	for _, name := range names {
-		if m.opts.Memory == nil {
-			break
-		}
-		body, err := m.opts.Memory.Read(name)
-		if err != nil {
-			notes = append(notes, recallNote{text: name, isPast: true})
-			continue
-		}
-		meta, _ := m.opts.Memory.Meta(name)
-		notes = append(notes, recallNote{text: firstFact(body), written: meta.Created})
+// recall puts the memory lines in the conversation. The notes are read away
+// from the interface's loop: the memory keeps its lock while it embeds.
+func (m *Model) recall(id string, names []string) tea.Cmd {
+	store := m.opts.Memory
+	if store == nil || len(names) == 0 {
+		return nil
 	}
-	if len(notes) == 0 {
-		return
+	e := &entry{kind: eRecall, at: time.Now()}
+	m.conv(id).add(e)
+	return func() tea.Msg {
+		var notes []recallNote
+		for _, name := range names {
+			body, err := store.Read(name)
+			if err != nil {
+				notes = append(notes, recallNote{text: name, isPast: true})
+				continue
+			}
+			meta, _ := store.Meta(name)
+			notes = append(notes, recallNote{text: firstFact(body), written: meta.Created})
+		}
+		return recalledMsg{entry: e, notes: notes}
 	}
-	m.conv(id).add(&entry{kind: eRecall, at: time.Now(), notes: notes})
 }
 
 // firstFact is the first line of a note that is not its title.
@@ -390,8 +404,7 @@ func (m *Model) send() tea.Cmd {
 	case strings.HasPrefix(text, "/"):
 		return m.command(text)
 	case strings.HasPrefix(text, "#"):
-		m.remember(strings.TrimSpace(strings.TrimPrefix(text, "#")))
-		return nil
+		return m.remember(strings.TrimSpace(strings.TrimPrefix(text, "#")))
 	case strings.HasPrefix(text, "!"):
 		return m.shell(strings.TrimSpace(strings.TrimPrefix(text, "!")))
 	}
@@ -450,33 +463,31 @@ func (m *Model) stopHost() {
 }
 
 // remember writes a note the user dictated with # or /lembrar.
-func (m *Model) remember(text string) {
+func (m *Model) remember(text string) tea.Cmd {
 	if text == "" {
 		m.setFlash("escreva o que lembrar depois do #", 3*time.Second)
-		return
+		return nil
 	}
-	if m.opts.Memory == nil {
+	store := m.opts.Memory
+	if store == nil {
 		m.setFlash("a memória não está disponível", 3*time.Second)
-		return
+		return nil
 	}
 	title := noteTitleFrom(text)
-	name, err := m.opts.Memory.WriteAs(title, text, memory.AuthorUser)
-	if err != nil {
-		m.conv(agent.HostID).add(&entry{kind: eError, at: time.Now(), text: "não gravei: " + err.Error()})
-		return
+	return func() tea.Msg {
+		name, err := store.WriteAs(title, text, memory.AuthorUser)
+		return rememberedMsg{text: text, name: name, err: err}
 	}
-	m.conv(agent.HostID).add(&entry{kind: eSaved, at: time.Now(), text: text})
-	m.setFlash(gSaved+" gravado na nota "+name, 3*time.Second)
-	m.countNotes()
 }
 
-func (m *Model) countNotes() {
-	if m.opts.Memory == nil {
-		return
+func (m *Model) remembered(msg rememberedMsg) tea.Cmd {
+	if msg.err != nil {
+		m.conv(agent.HostID).add(&entry{kind: eError, at: time.Now(), text: "não gravei: " + msg.err.Error()})
+		return nil
 	}
-	if list, err := m.opts.Memory.List(); err == nil {
-		m.noteCount = len(list)
-	}
+	m.conv(agent.HostID).add(&entry{kind: eSaved, at: time.Now(), text: msg.text})
+	m.setFlash(gSaved+" gravado na nota "+msg.name, 3*time.Second)
+	return m.listNotes()
 }
 
 // noteTitleFrom makes a title of the first words of a fact.
@@ -500,21 +511,9 @@ func (m *Model) shell(command string) tea.Cmd {
 	dir := m.opts.Project
 	ctx := m.ctx
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		defer cancel()
 		start := time.Now()
-		cmd := exec.CommandContext(ctx, "bash", "-c", command)
-		cmd.Dir = dir
-		out, err := cmd.CombinedOutput()
-		code := 0
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			code = exit.ExitCode()
-		} else if err != nil {
-			out = append(out, []byte("\n"+err.Error())...)
-			code = -1
-		}
-		return shellDoneMsg{command: command, output: string(out), code: code, took: time.Since(start)}
+		res := tool.RunShell(ctx, dir, command)
+		return shellDoneMsg{command: command, res: res, took: time.Since(start)}
 	}
 }
 
@@ -522,17 +521,17 @@ func (m *Model) shellDone(msg shellDoneMsg) {
 	host := m.conv(agent.HostID)
 	run := &toolRun{name: "rodar_comando", started: time.Now().Add(-msg.took), took: msg.took}
 	run.input = []byte(fmt.Sprintf(`{"comando":%q}`, msg.command))
-	run.result = fmt.Sprintf("[código %d, %s]\n%s", msg.code, formatTook(msg.took), msg.output)
+	run.result = plainText(msg.res.Content)
 	run.state = toolOK
-	if msg.code != 0 {
+	if msg.res.IsError {
 		run.state = toolFailed
 	}
 	host.add(&entry{kind: eTools, at: time.Now(), tools: []*toolRun{run}})
-	out := strings.TrimSpace(msg.output)
+	out := strings.TrimSpace(msg.res.Content)
 	if len(out) > 4000 {
-		out = "…" + out[len(out)-4000:]
+		out = "…" + strings.ToValidUTF8(out[len(out)-4000:], "")
 	}
-	m.shellNotes = append(m.shellNotes, fmt.Sprintf("[o usuário rodou no terminal: %s → código %d]\n%s", msg.command, msg.code, out))
+	m.shellNotes = append(m.shellNotes, fmt.Sprintf("[o usuário rodou no terminal: %s]\n%s", msg.command, out))
 }
 
 // paste puts pasted text in the field that has the focus.
@@ -581,16 +580,4 @@ func memoryUse() (used, limit uint64) {
 		limit = uint64(l)
 	}
 	return used, limit
-}
-
-func formatBytes(n uint64) string {
-	switch {
-	case n >= 1<<30:
-		return strings.Replace(fmt.Sprintf("%.1f GB", float64(n)/(1<<30)), ".", ",", 1)
-	case n >= 1<<20:
-		return fmt.Sprintf("%d MB", n>>20)
-	case n >= 1<<10:
-		return fmt.Sprintf("%d KB", n>>10)
-	}
-	return fmt.Sprintf("%d B", n)
 }

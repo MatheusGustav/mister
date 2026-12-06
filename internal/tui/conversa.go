@@ -136,7 +136,7 @@ func (c *conversation) toolResult(call tool.Call, res tool.Result, at time.Time)
 		for _, run := range e.tools {
 			if run.state == toolRunning && run.name == call.Name && string(run.input) == string(call.Input) {
 				run.took = at.Sub(run.started)
-				run.result = res.Content
+				run.result = plainText(res.Content)
 				run.images = len(res.Images)
 				run.state = toolOK
 				if res.IsError {

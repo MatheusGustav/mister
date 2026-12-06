@@ -105,7 +105,7 @@ func (m *Model) mosaicKey(k string) (bool, tea.Cmd) {
 		m.setFlash("parar todas as threads? s / n", 5*time.Second)
 		m.confirmAll = true
 	case "s":
-		if m.confirmAll {
+		if m.confirming() {
 			m.confirmAll = false
 			n := m.opts.Runtime.StopThreads()
 			m.setFlash(fmt.Sprintf("%d threads paradas", n), twice)
@@ -113,7 +113,7 @@ func (m *Model) mosaicKey(k string) (bool, tea.Cmd) {
 			return false, nil
 		}
 	case "n":
-		if m.confirmAll {
+		if m.confirming() {
 			m.confirmAll = false
 			m.flash = ""
 		} else {
@@ -129,6 +129,11 @@ func (m *Model) mosaicKey(k string) (bool, tea.Cmd) {
 	}
 	m.refreshThreads()
 	return true, nil
+}
+
+// confirming says the question "parar todas?" is still on the screen.
+func (m *Model) confirming() bool {
+	return m.confirmAll && time.Now().Before(m.flashUntil)
 }
 
 func (m *Model) retrySelected() {
@@ -253,10 +258,10 @@ func (m *Model) card(t agent.ThreadInfo, width int, chosen bool) []string {
 	switch st {
 	case cardRunning:
 		second = row{left: []seg{sg(working(m.tick)+" ", fg(palette.ceu)), sg(clip(m.currentTool(t.ID), inner-2), style{})}}
-		third = row{left: []seg{sg(m.spark(t.ID), fg(palette.folha))}, right: []seg{sg(formatBytes(uint64(t.Stats.HistoryBytes)), fg(dimC))}}
+		third = row{left: []seg{sg(m.spark(t.ID), fg(palette.folha))}, right: []seg{sg(agent.FormatBytes(uint64(t.Stats.HistoryBytes)), fg(dimC))}}
 	case cardWaiting:
 		second = row{left: []seg{sg(gMemory+" ", fg(palette.ouro)), sg(clip("perguntou ao host: "+oneLine(t.Question), inner-2), style{})}}
-		third = row{left: []seg{sg(m.spark(t.ID), fg(palette.folha))}, right: []seg{sg(formatBytes(uint64(t.Stats.HistoryBytes)), fg(dimC))}}
+		third = row{left: []seg{sg(m.spark(t.ID), fg(palette.folha))}, right: []seg{sg(agent.FormatBytes(uint64(t.Stats.HistoryBytes)), fg(dimC))}}
 	case cardQueued:
 		why, rest := queueWhy(t.Report)
 		second = row{left: []seg{sg(clip(gMemory+" "+why, inner), fg(dimC))}}
@@ -461,14 +466,14 @@ func (m *Model) memoryCard(width int) []string {
 	right := "sem teto"
 	if limit > 0 {
 		filled = int(uint64(bar) * min(used, limit) / limit)
-		right = "teto " + formatBytes(limit)
+		right = "teto " + agent.FormatBytes(limit)
 		if used*10 > limit*8 {
 			color = palette.ouro
 		}
 	}
 	rows := []row{
 		{left: []seg{sg("memória", style{bold: true})}, right: []seg{dim(right)}},
-		{left: []seg{sg(strings.Repeat(gBar, filled), fg(color)), sg(strings.Repeat(gBar, bar-filled), fg(palette.s3)), sg(" "+formatBytes(used), fg(color))}},
+		{left: []seg{sg(strings.Repeat(gBar, filled), fg(color)), sg(strings.Repeat(gBar, bar-filled), fg(palette.s3)), sg(" "+agent.FormatBytes(used), fg(color))}},
 		{left: []seg{dim("a fila entra quando abrir espaço")}},
 	}
 	return blockRows(width, 0, 2, palette.s1, palette.chao, rows)

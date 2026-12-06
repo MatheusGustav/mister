@@ -179,39 +179,14 @@ func halfBottom(width int, block, behind rgb) string {
 	return line(width, style{fg: block, bg: behind}, sg(strings.Repeat("▀", width), style{}))
 }
 
-// block draws rows of segments as a block of color: half a line of its
-// background above and below, a margin of pad columns inside, and margin
-// columns of the color behind on each side.
-func block(width, margin, pad int, bg, behind rgb, rows [][]seg) []string {
-	inner := width - 2*margin
-	if inner < 1 {
-		return nil
-	}
-	out := make([]string, 0, len(rows)+2)
-	side := strings.Repeat(" ", margin)
-	behindSt := style{bg: behind}
-	wrap := func(s string) string {
-		if margin == 0 {
-			return s
-		}
-		return behindSt.sgr() + side + s + behindSt.sgr() + side + resetIf()
-	}
-	out = append(out, wrap(halfTop(inner, bg, behind)))
-	base := style{fg: palette.texto, bg: bg}
-	padding := sg(strings.Repeat(" ", pad), base)
-	for _, r := range rows {
-		segs := append([]seg{padding}, r...)
-		out = append(out, wrap(line(inner, base, segs...)))
-	}
-	out = append(out, wrap(halfBottom(inner, bg, behind)))
-	return out
-}
-
-// blockRight is block with right-aligned segments on some rows.
+// row is a line of a block: segments on the left and, on some, on the right.
 type row struct {
 	left, right []seg
 }
 
+// blockRows draws rows as a block of color: half a line of its background
+// above and below, a margin of pad columns inside, and margin columns of the
+// color behind on each side.
 func blockRows(width, margin, pad int, bg, behind rgb, rows []row) []string {
 	inner := width - 2*margin
 	if inner < 1 {
@@ -382,6 +357,27 @@ func clip(text string, width int) string {
 		return text
 	}
 	return ansi.Truncate(text, width, "…")
+}
+
+// plainText takes out of what agents and commands print what would break the
+// screen: terminal codes, tabs and the lines a carriage return writes over.
+func plainText(text string) string {
+	text = ansi.Strip(strings.ReplaceAll(text, "\r\n", "\n"))
+	lines := strings.Split(text, "\n")
+	for i, l := range lines {
+		l = strings.TrimRight(l, "\r")
+		if j := strings.LastIndexByte(l, '\r'); j >= 0 {
+			l = l[j+1:]
+		}
+		l = strings.ReplaceAll(l, "\t", "    ")
+		lines[i] = strings.Map(func(r rune) rune {
+			if r < ' ' || r == 0x7f {
+				return -1
+			}
+			return r
+		}, l)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // oneLine joins the lines of text with spaces.

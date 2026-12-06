@@ -13,6 +13,10 @@ import (
 
 const twice = 2 * time.Second
 
+// permGuard is how long a new permission card ignores Enter: a key meant for
+// what was on the screen must not approve what just showed up.
+const permGuard = 600 * time.Millisecond
+
 // key handles a key press. The Esc rule: it acts on what is in front. An
 // open card, drawer or screen closes; with nothing open and work running,
 // the work stops. Never both on one press.
@@ -25,8 +29,10 @@ func (m *Model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case k == "esc":
 			m.answerPerm(false)
 			return m, nil
-		case k == "enter" && m.ed.Empty():
-			m.answerPerm(true)
+		case k == "enter" && m.ed.Empty() && !(m.screen == scrMemoria && !m.mem.search.Empty()):
+			if time.Since(m.perm.shown) >= permGuard {
+				m.answerPerm(true)
+			}
 			return m, nil
 		case k == "ctrl+o":
 			m.perm.expanded = !m.perm.expanded
@@ -234,9 +240,11 @@ func (m *Model) fieldKey(msg tea.KeyPressMsg) tea.Cmd {
 // Permission card.
 
 type permCard struct {
-	req      permission.Request
-	reply    chan bool
-	at       time.Time
+	req   permission.Request
+	reply chan bool
+	at    time.Time
+	// shown is when the card came to the front.
+	shown    time.Time
 	expanded bool
 	answered bool
 }
@@ -266,6 +274,7 @@ func (m *Model) nextPerm() {
 	m.perm = nil
 	if len(m.perms) > 0 {
 		m.perm, m.perms = m.perms[0], m.perms[1:]
+		m.perm.shown = time.Now()
 	}
 }
 

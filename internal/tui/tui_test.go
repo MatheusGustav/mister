@@ -147,6 +147,26 @@ func TestFilterCommands(t *testing.T) {
 	if items := filterCommands("/zzz"); len(items) != 0 {
 		t.Errorf("nada: %+v", items)
 	}
+	for in, want := range map[string]string{"/mem": "/memoria", "/memo": "/memoria", "/sa": "/sair", "/sr": "/sr", "/mra": "/mra"} {
+		if got := commandByPrefix(in); got != want {
+			t.Errorf("commandByPrefix(%q) = %q, quero %q", in, got, want)
+		}
+	}
+}
+
+func TestPlainText(t *testing.T) {
+	for in, want := range map[string]string{
+		"\x1b[31mvermelho\x1b[0m fim": "vermelho fim",
+		"a\tb":                        "a    b",
+		"linha\r\noutra":              "linha\noutra",
+		"10%\r50%\r100%":              "100%",
+		"fim\r":                       "fim",
+		"sino\a e nulo\x00":           "sino e nulo",
+	} {
+		if got := plainText(in); got != want {
+			t.Errorf("plainText(%q) = %q, quero %q", in, got, want)
+		}
+	}
 }
 
 // fakeProvider answers every request with a short text.
@@ -204,7 +224,26 @@ func testModel(t *testing.T) *Model {
 	return m
 }
 
-func press(m *Model, keys ...string) {
+// settle runs a command of the interface and hands back what it brings, as
+// the program would.
+func settle(m *Model, cmd tea.Cmd) {
+	if cmd == nil {
+		return
+	}
+	msg := cmd()
+	if batch, ok := msg.(tea.BatchMsg); ok {
+		for _, c := range batch {
+			settle(m, c)
+		}
+		return
+	}
+	_, next := m.Update(msg)
+	settle(m, next)
+}
+
+// press sends keys and returns the command of the last one.
+func press(m *Model, keys ...string) tea.Cmd {
+	var cmd tea.Cmd
 	for _, k := range keys {
 		var msg tea.KeyPressMsg
 		switch k {
@@ -230,8 +269,9 @@ func press(m *Model, keys ...string) {
 				msg = tea.KeyPressMsg{Code: r[0], Text: k}
 			}
 		}
-		m.Update(msg)
+		_, cmd = m.Update(msg)
 	}
+	return cmd
 }
 
 func typeText(m *Model, text string) {
@@ -276,7 +316,8 @@ func TestScreens(t *testing.T) {
 	m.started = true
 	host := agent.HostID
 	m.conv(host).add(&entry{kind: eUser, at: time.Now(), text: "O formulário quebra em tela pequena."})
-	m.Update(recallMsg{agent: host, names: []string{"docker", "sessao-antiga"}})
+	_, recalled := m.Update(recallMsg{agent: host, names: []string{"docker", "sessao-antiga"}})
+	settle(m, recalled)
 	m.Update(textMsg{agent: host, delta: "Achei. O formulário usa um grid de largura fixa.\n\n**Causa**\n\n- `grid-template-columns: 240px 1fr`"})
 	edit := tool.Call{Name: "editar_arquivo", Input: json.RawMessage(`{"caminho":"web/cadastro.css","antigo":"grid-template-columns: 240px 1fr;","novo":"grid-template-columns: minmax(0, 240px) 1fr;\n@media (max-width: 480px) { .form { grid-template-columns: 1fr; } }"}`)}
 	m.Update(toolCallMsg{agent: host, call: edit, at: time.Now()})
@@ -303,7 +344,7 @@ func TestScreens(t *testing.T) {
 	if !strings.Contains(got, "Gaveta de comandos") || !strings.Contains(got, "/memoria") {
 		t.Errorf("gaveta:\n%s", got)
 	}
-	press(m, "enter")
+	settle(m, press(m, "enter"))
 	if m.screen != scrMemoria {
 		t.Fatalf("enter na gaveta abre a memória: %v", m.screen)
 	}
@@ -363,6 +404,13 @@ func TestScreens(t *testing.T) {
 	m.ed.Reset()
 	press(m, "enter")
 	select {
+	case <-reply:
+		t.Fatal("enter logo que o cartão aparece não aprova: era para o que estava na tela")
+	default:
+	}
+	m.perm.shown = time.Now().Add(-permGuard)
+	press(m, "enter")
+	select {
 	case ok := <-reply:
 		if !ok {
 			t.Error("enter aprova")
@@ -385,7 +433,7 @@ func TestSendAndRemember(t *testing.T) {
 	m := testModel(t)
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	typeText(m, "#o banco roda na porta 5434")
-	press(m, "enter")
+	settle(m, press(m, "enter"))
 	notes, err := m.opts.Memory.List()
 	if err != nil {
 		t.Fatal(err)
@@ -412,6 +460,58 @@ func TestSendAndRemember(t *testing.T) {
 	}
 	if got := checkScreen(t, m, "depois do turno"); !strings.Contains(got, "oi") {
 		t.Errorf("mensagem do usuário:\n%s", got)
+	}
+}
+
+func TestShellCommand(t *testing.T) {
+	m := testModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	typeText(m, "!echo oi")
+	settle(m, press(m, "enter"))
+	if len(m.shellNotes) != 1 || !strings.Contains(m.shellNotes[0], "oi") || !strings.Contains(m.shellNotes[0], "código 0") {
+		t.Errorf("o ! roda e guarda a saída para o host: %q", m.shellNotes)
+	}
+}
+
+func TestPermissionCardKeys(t *testing.T) {
+	m := testModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	settle(m, m.openMemory())
+	typeText(m, "porta")
+	if m.mem.search.Value() != "porta" {
+		t.Fatalf("a busca recebe o texto: %q", m.mem.search.Value())
+	}
+	reply := make(chan bool, 1)
+	m.Update(permAskMsg{req: permission.Request{AgentID: agent.HostID, Tool: "rodar_comando", Target: "git push --force"}, reply: reply})
+	m.perm.shown = time.Now().Add(-permGuard)
+	press(m, "enter")
+	select {
+	case <-reply:
+		t.Fatal("enter na busca da memória busca, não aprova")
+	default:
+	}
+	press(m, "esc")
+	if ok := <-reply; ok {
+		t.Error("esc nega")
+	}
+}
+
+func TestStopAllAsksAgain(t *testing.T) {
+	m := testModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m.openMosaic()
+	press(m, "X")
+	if !m.confirming() {
+		t.Fatal("X pergunta antes de parar todas")
+	}
+	m.setFlash("thread 1 terminou", twice)
+	if m.confirming() {
+		t.Error("outro aviso tira a pergunta da tela, e ela deixa de valer")
+	}
+	press(m, "X")
+	m.flashUntil = time.Now().Add(-time.Second)
+	if m.confirming() {
+		t.Error("a pergunta vence com o aviso")
 	}
 }
 

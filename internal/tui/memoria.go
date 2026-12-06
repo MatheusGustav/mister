@@ -38,26 +38,73 @@ type memSearchMsg struct {
 	err    error
 }
 
-func (m *Model) openMemory() {
+// memListMsg brings the notes, read away from the interface's loop: the
+// memory keeps its lock while it embeds, for minutes on the first run.
+type memListMsg struct {
+	all []memory.Info
+	err error
+}
+
+// noteChangedMsg brings the end of an edit or a delete on the memory screen.
+type noteChangedMsg struct {
+	edited bool
+	name   string
+	err    error
+}
+
+func (m *Model) openMemory() tea.Cmd {
 	m.screen = scrMemoria
 	m.drawer.close()
 	m.mem.confirm = false
-	m.mem.reload(m)
+	if m.opts.Memory == nil {
+		m.mem.all, m.mem.err = nil, "a memória não está disponível"
+		m.mem.refresh(m)
+		return nil
+	}
+	return m.listNotes()
 }
 
-func (s *memScreen) reload(m *Model) {
+func (m *Model) listNotes() tea.Cmd {
+	store := m.opts.Memory
+	if store == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		all, err := store.List()
+		return memListMsg{all: all, err: err}
+	}
+}
+
+func (m *Model) notesListed(msg memListMsg) {
+	s := &m.mem
 	s.err = ""
-	if m.opts.Memory == nil {
-		s.all = nil
-		s.err = "a memória não está disponível"
-		return
+	if msg.err != nil {
+		s.err = msg.err.Error()
+	} else {
+		m.noteCount = len(msg.all)
 	}
-	all, err := m.opts.Memory.List()
-	if err != nil {
-		s.err = err.Error()
-	}
-	s.all = all
+	s.all = msg.all
 	s.refresh(m)
+}
+
+func (m *Model) noteChanged(msg noteChangedMsg) tea.Cmd {
+	s := &m.mem
+	switch {
+	case msg.edited && msg.err != nil:
+		m.setFlash("não salvei: "+msg.err.Error(), 3*time.Second)
+		return nil
+	case msg.edited:
+		m.setFlash(gSaved+" nota salva", twice)
+		if s.editing && s.editName == msg.name {
+			s.editing = false
+			m.ed.Reset()
+		}
+	case msg.err != nil:
+		m.setFlash("não apaguei: "+msg.err.Error(), 3*time.Second)
+	default:
+		m.setFlash("memória apagada", twice)
+	}
+	return m.listNotes()
 }
 
 // refresh applies the filter and the text typed to the list.
@@ -116,32 +163,30 @@ func (m *Model) memoryKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 			return true, nil
 		case "enter":
 			text := strings.TrimSpace(m.ed.Value())
-			if text != "" {
-				if _, err := m.opts.Memory.RewriteAs(s.editName, text, memory.AuthorUser); err != nil {
-					m.setFlash("não salvei: "+err.Error(), 3*time.Second)
-					return true, nil
-				}
-				m.setFlash(gSaved+" nota salva", twice)
+			if text == "" {
+				s.editing = false
+				m.ed.Reset()
+				return true, nil
 			}
-			s.editing = false
-			m.ed.Reset()
-			s.reload(m)
-			return true, nil
+			store, name := m.opts.Memory, s.editName
+			return true, func() tea.Msg {
+				_, err := store.RewriteAs(name, text, memory.AuthorUser)
+				return noteChangedMsg{edited: true, name: name, err: err}
+			}
 		}
 		return false, nil
 	}
 	if s.confirm {
 		switch k {
 		case "s", "S":
+			s.confirm = false
 			if n, ok := s.current(); ok {
-				if _, err := m.opts.Memory.Delete(n.Name); err != nil {
-					m.setFlash("não apaguei: "+err.Error(), 3*time.Second)
-				} else {
-					m.setFlash("memória apagada", twice)
+				store := m.opts.Memory
+				return true, func() tea.Msg {
+					_, err := store.Delete(n.Name)
+					return noteChangedMsg{err: err}
 				}
 			}
-			s.confirm = false
-			s.reload(m)
 		case "n", "N", "esc":
 			s.confirm = false
 		}
