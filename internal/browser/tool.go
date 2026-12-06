@@ -46,8 +46,17 @@ type toolInput struct {
 	PaginaInteira bool     `json:"pagina_inteira"`
 }
 
-// Tool is the screenshot tool: one page, one picture per size.
-func (m *Manager) Tool() tool.Tool {
+// Capturer takes the screenshots: a Manager in this process, or a Remote that
+// sends the request to a Manager in a worker process.
+type Capturer interface {
+	Capture(ctx context.Context, req Request) (shots []Shot, waited time.Duration, err error)
+}
+
+// Tool is the screenshot tool over this Manager.
+func (m *Manager) Tool() tool.Tool { return NewTool(m) }
+
+// NewTool is the screenshot tool: one page, one picture per size.
+func NewTool(c Capturer) tool.Tool {
 	names := presetNames()
 	return tool.Tool{
 		Name: ToolName,
@@ -80,7 +89,7 @@ func (m *Manager) Tool() tool.Tool {
 			if err != nil {
 				return tool.Fail("%v", err)
 			}
-			shots, waited, err := m.Capture(ctx, Request{URL: address, Sizes: sizes, FullPage: in.PaginaInteira})
+			shots, waited, err := c.Capture(ctx, Request{URL: address, Sizes: sizes, FullPage: in.PaginaInteira})
 			if err != nil {
 				return tool.Fail("%v", err)
 			}

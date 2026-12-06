@@ -73,6 +73,12 @@ func LogPath() string {
 	return logPath
 }
 
+// Report writes to the log a failure that recover could not catch, such as a
+// worker process that died: detail is what it left behind (its stderr).
+func Report(where string, value any, detail []byte) {
+	record(&Panic{Where: where, Value: value, Stack: detail})
+}
+
 func record(p *Panic) {
 	logMu.Lock()
 	defer logMu.Unlock()

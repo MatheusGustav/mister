@@ -179,12 +179,22 @@ func runChat(cmd *cobra.Command, deps Deps, opts chatOptions) error {
 	tools = append(tools, tool.ShellTools(tool.DefaultShellLimits())...)
 	tools = append(tools, web.NewExa().Tool())
 	tools = append(tools, mem.Tools()...)
-	shots := browser.New(home.BrowserDir(), cfg.BrowserTabs,
-		time.Duration(cfg.BrowserIdleMinutes)*time.Minute, time.Duration(cfg.BrowserLoadSeconds)*time.Second)
-	shots.Source = deps.BrowserSource
-	shots.Logf = func(format string, args ...any) { out.status("navegador: "+format, args...) }
+	// The browser runs in a process of its own: a panic inside chromedp ends
+	// that process, not the Mister.
+	worker, err := browserWorker(browser.WorkerConfig{
+		Dir:      home.BrowserDir(),
+		Source:   deps.BrowserSource,
+		Tabs:     cfg.BrowserTabs,
+		Idle:     time.Duration(cfg.BrowserIdleMinutes) * time.Minute,
+		Load:     time.Duration(cfg.BrowserLoadSeconds) * time.Second,
+		PanicLog: home.PanicLog(),
+	})
+	if err != nil {
+		return err
+	}
+	shots := browser.NewRemote(worker, func(format string, args ...any) { out.status("navegador: "+format, args...) })
 	defer shots.Close()
-	tools = append(tools, shots.Tool())
+	tools = append(tools, browser.NewTool(shots))
 	if err := registry.Register(tools...); err != nil {
 		return err
 	}

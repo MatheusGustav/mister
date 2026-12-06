@@ -535,3 +535,39 @@ func TestManager_KilledMisterLeavesNoProcess(t *testing.T) {
 	waitNoProcess(t, m.execPath(), 5*time.Second)
 	t.Logf("o Mister foi morto com %d processos do navegador abertos; nenhum sobrou", len(before))
 }
+
+// The screenshot goes through the worker process, as the Mister takes it, and
+// Close leaves no browser behind.
+func TestRemote_RealPageInWorker(t *testing.T) {
+	m := realManager(t, 2)
+	if !m.Installed() {
+		t.Skip("o navegador ainda não foi baixado; rode os outros testes antes")
+	}
+	raw, err := json.Marshal(WorkerConfig{Dir: m.Dir, Source: m.Source, Tabs: 2, Idle: time.Minute, Load: 15 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewRemote(func() *exec.Cmd {
+		cmd := exec.Command(os.Args[0])
+		cmd.Env = append(os.Environ(), "MISTER_BROWSER_WORKER=real", "MISTER_BROWSER_WORKER_CONFIG="+string(raw))
+		return cmd
+	}, t.Logf)
+	defer r.Close()
+
+	srv := servePage(t, 300, 100)
+	res := NewTool(r).Run(context.Background(), nil, json.RawMessage(fmt.Sprintf(`{"url": %q, "tamanho": "celular"}`, srv.URL)))
+	if res.IsError {
+		t.Fatalf("a ferramenta falhou: %s", res.Content)
+	}
+	if len(res.Images) != 1 {
+		t.Fatalf("quero 1 imagem, veio %d", len(res.Images))
+	}
+	if w, h := dimensions(t, res.Images[0].Data); w != 390 || h != 844 {
+		t.Errorf("o print do celular tem %dx%d", w, h)
+	}
+	if len(browserProcesses(m.execPath())) == 0 {
+		t.Fatal("o navegador deveria estar aberto no processo auxiliar")
+	}
+	r.Close()
+	waitNoProcess(t, m.execPath(), 10*time.Second)
+}

@@ -24,6 +24,10 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if mode := os.Getenv("MISTER_BROWSER_WORKER"); mode != "" {
+		runFakeWorker(mode)
+		return
+	}
 	goleak.VerifyTestMain(m)
 }
 
