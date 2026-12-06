@@ -1,0 +1,34 @@
+# Roda a verificação e os testes, com o detector de corrida, a cada push e
+# em todo pull request. Os agentes do Mister dividem um processo só, então
+# um erro de concorrência é o tipo de bug que mais custa achar depois.
+name: testes
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Formatação
+        run: |
+          fora=$(gofmt -l .)
+          if [ -n "$fora" ]; then
+            echo "Arquivos fora do gofmt:"
+            echo "$fora"
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: Testes com detector de corrida
+        run: go test -race ./...
