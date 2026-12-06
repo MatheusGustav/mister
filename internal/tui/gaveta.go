@@ -136,8 +136,8 @@ func fuzzy(name, query string) (int, bool) {
 	if query == "" {
 		return 0, true
 	}
-	name = strings.ToLower(memory.FoldAccents(name))
-	query = strings.ToLower(memory.FoldAccents(query))
+	name = memory.FoldAccents(strings.ToLower(name))
+	query = memory.FoldAccents(strings.ToLower(query))
 	score, last := 0, -2
 	n := []rune(name)
 	j := 0
@@ -276,7 +276,7 @@ func (m *Model) drawerKey(k string) (bool, tea.Cmd) {
 		it := d.items[d.sel]
 		switch d.kind {
 		case drawerCommands:
-			typed := strings.ToLower(memory.FoldAccents(strings.TrimSpace(m.ed.Value())))
+			typed := memory.FoldAccents(strings.ToLower(strings.TrimSpace(m.ed.Value())))
 			if ends(it.value) && !d.picked && commandByPrefix(typed) != it.value {
 				// Scattered letters may guess; they do not quit or stop work.
 				m.setFlash(fmt.Sprintf("%s não é o começo de %s · ↑↓ escolhe", typed, it.value), 3*time.Second)
@@ -335,8 +335,11 @@ func ends(name string) bool {
 }
 
 // commandByPrefix completes a command from its beginning: /mem finds
-// /memoria. Scattered letters do not: /sr must not run /sair.
+// /memoria. Scattered letters do not: /sr must not run /sair. Nor does a
+// beginning that fits other commands too, for one that ends the work: /p
+// is also /print.
 func commandByPrefix(name string) string {
+	var found []string
 	for _, it := range filterCommands(name) {
 		for _, c := range commands {
 			if c.name != it.value {
@@ -344,18 +347,23 @@ func commandByPrefix(name string) string {
 			}
 			for _, n := range append([]string{c.name}, c.aliases...) {
 				if strings.HasPrefix(memory.FoldAccents(n), name) {
-					return c.name
+					found = append(found, c.name)
+					break
 				}
 			}
 		}
 	}
-	return name
+	switch {
+	case len(found) == 0, ends(found[0]) && len(found) > 1 && found[0] != name:
+		return name
+	}
+	return found[0]
 }
 
 // command runs a / command.
 func (m *Model) command(text string) tea.Cmd {
 	fields := strings.Fields(text)
-	name := strings.ToLower(memory.FoldAccents(fields[0]))
+	name := memory.FoldAccents(strings.ToLower(fields[0]))
 	args := fields[1:]
 	name = commandByPrefix(name)
 	m.drawer.used(name)

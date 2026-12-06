@@ -148,10 +148,22 @@ func TestFilterCommands(t *testing.T) {
 	if items := filterCommands("/zzz"); len(items) != 0 {
 		t.Errorf("nada: %+v", items)
 	}
-	for in, want := range map[string]string{"/mem": "/memoria", "/memo": "/memoria", "/sa": "/sair", "/sr": "/sr", "/mra": "/mra"} {
+	for in, want := range map[string]string{"/mem": "/memoria", "/memo": "/memoria", "/sa": "/sair", "/sr": "/sr", "/mra": "/mra", "/par": "/parar", "/parar": "/parar"} {
 		if got := commandByPrefix(in); got != want {
 			t.Errorf("commandByPrefix(%q) = %q, quero %q", in, got, want)
 		}
+	}
+	if got := commandByPrefix("/p"); got == "/parar" {
+		t.Error("/p também é /print e /papel: não para tudo")
+	}
+}
+
+func TestCommandWithCapitals(t *testing.T) {
+	m := testModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	settle(m, m.command("/MEMÓRIA"))
+	if m.screen != scrMemoria {
+		t.Errorf("/MEMÓRIA abre a memória: %v", m.screen)
 	}
 }
 
@@ -568,6 +580,13 @@ func TestPermissionCardShowsTheWholeCommand(t *testing.T) {
 	if !strings.Contains(got, "aprova e roda") || !strings.Contains(got, "linhas abaixo") {
 		t.Errorf("o comando aberto rola e as teclas ficam:\n%s", got)
 	}
+	m.ed.Set("um\ndois\ntrês\nquatro\ncinco\nseis")
+	m.perms = append(m.perms, &permCard{req: permission.Request{AgentID: "outra", Target: "git push --force"}, reply: make(chan bool, 1)})
+	if got := checkScreen(t, m, "cartão aberto com o campo alto"); !strings.Contains(got, "aprova e roda") {
+		t.Errorf("com o campo alto as teclas ficam:\n%s", got)
+	}
+	m.ed.Reset()
+	m.perms = nil
 	for range 60 {
 		press(m, "down")
 	}

@@ -68,8 +68,13 @@ func (m *Model) render() string {
 	}
 	middle := h - len(top) - len(field) - len(foot) - len(work) - len(over)
 	if middle < 3 {
-		// The card or the drawer gives way first.
-		over = over[:max(len(over)-(3-middle), 0)]
+		// The card or the drawer gives way first: the card from its top, so
+		// the keys to answer stay.
+		if cut := 3 - middle; m.perm != nil {
+			over = over[min(cut, len(over)):]
+		} else {
+			over = over[:max(len(over)-cut, 0)]
+		}
 		middle = h - len(top) - len(field) - len(foot) - len(work) - len(over)
 	}
 
@@ -472,20 +477,22 @@ func (m *Model) viewPerm(height int) []string {
 			lines = append(lines, text)
 		}
 	}
-	// Two half lines of the block, and a row of each mark when it scrolls.
-	room := max(height-2-len(rows)-len(tail), 3)
-	if len(lines) > room {
-		room = max(room-2, 1)
+	// Two half lines of the block, and a row of each mark when it scrolls
+	// and there is room for them.
+	room := max(height-2-len(rows)-len(tail), 1)
+	marks := len(lines) > room && room > 3
+	if marks {
+		room -= 2
 	}
 	c.scroll = max(min(c.scroll, len(lines)-room), 0)
 	end := min(c.scroll+room, len(lines))
-	if c.scroll > 0 {
+	if marks && c.scroll > 0 {
 		rows = append(rows, row{left: []seg{sg(fmt.Sprintf("%s %d linhas acima", gMore, c.scroll), ink)}})
 	}
 	for _, l := range lines[c.scroll:end] {
 		rows = append(rows, row{left: []seg{dark(" " + l + " ")}})
 	}
-	if end < len(lines) {
+	if marks && end < len(lines) {
 		rows = append(rows, row{left: []seg{sg(fmt.Sprintf("%s %d linhas abaixo", gMore, len(lines)-end), ink)}})
 	}
 	return blockRows(w, 2, 2, palette.folha, palette.chao, append(rows, tail...))

@@ -141,7 +141,7 @@ Bloco `s3` que sobe logo acima do campo, sem cobrir a barra.
 3. Todos os comandos em 2 colunas (1 coluna com menos de 100 colunas): nome em negrito (13 colunas), descrição em `apagado-s3`, atalho à direita quando existe.
 4. O item escolhido fica com fundo ouro e texto `chao`.
 
-Digitar filtra por aproximação (as letras na ordem, não precisa ser o começo) e reordena pelos melhores. Setas escolhem, Tab completa o nome no campo, Enter executa, Esc fecha e mantém o que foi digitado. `/sair`, `/limpar` e `/parar` só rodam pelo Enter quando o que foi digitado é o começo do nome ou quando a seta escolheu: `/sr` não fecha o Mister.
+Digitar filtra por aproximação (as letras na ordem, não precisa ser o começo) e reordena pelos melhores. Setas escolhem, Tab completa o nome no campo, Enter executa, Esc fecha e mantém o que foi digitado. `/sair`, `/limpar` e `/parar` só rodam pelo Enter quando o que foi digitado é o começo do nome e de nenhum outro comando, ou quando a seta escolheu: `/sr` não fecha o Mister, e `/p` (também `/print` e `/papel`) não para tudo.
 
 Comandos:
 
