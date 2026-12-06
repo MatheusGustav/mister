@@ -87,7 +87,7 @@ func TestLoad_NativeRoles(t *testing.T) {
 	if !strings.Contains(host.Instructions, "refaça o levantamento desse ponto antes de responder") {
 		t.Error("o host deveria refazer o levantamento quando a resposta muda o que ele levantou")
 	}
-	for _, tool := range []string{"delegar", "aguardar_threads", "continuar_thread", "listar_threads"} {
+	for _, tool := range []string{"delegar", "aguardar_threads", "continuar_thread", "listar_threads", "perguntar_usuario"} {
 		if !has(host, tool) {
 			t.Errorf("o host deveria ter %s", tool)
 		}

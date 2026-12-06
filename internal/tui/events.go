@@ -61,6 +61,22 @@ func (b *Bridge) Asker() permission.Asker {
 	}
 }
 
+// Questioner is the agent.Questioner of the interface: it puts the question
+// card on the screen and waits for the user to answer or dismiss it.
+func (b *Bridge) Questioner() agent.Questioner {
+	return func(ctx context.Context, q agent.Question) (agent.Answer, error) {
+		reply := make(chan agent.Answer, 1)
+		b.send(askMsg{q: q, reply: reply})
+		select {
+		case a := <-reply:
+			return a, nil
+		case <-ctx.Done():
+			b.send(askGoneMsg{reply: reply})
+			return agent.Answer{}, ctx.Err()
+		}
+	}
+}
+
 func (b *Bridge) send(msg tea.Msg) {
 	b.mu.Lock()
 	p := b.program
@@ -129,6 +145,14 @@ type (
 	}
 	permGoneMsg struct {
 		reply chan bool
+	}
+	// askMsg brings a question of the host to the user (perguntar_usuario).
+	askMsg struct {
+		q     agent.Question
+		reply chan agent.Answer
+	}
+	askGoneMsg struct {
+		reply chan agent.Answer
 	}
 	// turnDoneMsg ends the host's turn.
 	turnDoneMsg struct {

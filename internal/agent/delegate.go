@@ -22,10 +22,10 @@ const (
 // AskHostTool is the tool a thread stops its task with to ask the host.
 const AskHostTool = "perguntar_host"
 
-// delegationTools are the tools the host follows its threads with, and the
-// one a thread asks the host with.
+// delegationTools are the tools the host follows its threads with, the one a
+// thread asks the host with and the one the host asks the user with.
 func (rt *Runtime) delegationTools() []tool.Tool {
-	return []tool.Tool{rt.delegateTool(), rt.waitTool(), rt.continueTool(), rt.listTool(), rt.askTool()}
+	return []tool.Tool{rt.delegateTool(), rt.waitTool(), rt.continueTool(), rt.listTool(), rt.askTool(), rt.askUserTool()}
 }
 
 func (rt *Runtime) askTool() tool.Tool {

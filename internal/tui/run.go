@@ -18,6 +18,10 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		opts.Gate.SetAsker(opts.Bridge.Asker())
 		defer opts.Gate.SetAsker(nil)
 	}
+	if opts.Runtime != nil && opts.Bridge != nil {
+		opts.Runtime.SetQuestioner(opts.Bridge.Questioner())
+		defer opts.Runtime.SetQuestioner(nil)
+	}
 	if opts.Bridge != nil {
 		opts.Bridge.attach(p)
 		defer opts.Bridge.detach()

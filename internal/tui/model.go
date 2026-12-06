@@ -101,8 +101,13 @@ type Model struct {
 
 	mem memScreen
 
-	perm  *permCard
-	perms []*permCard
+	// One card at a time in front: a permission or a question, in the order
+	// they came (cardSeq numbers them); the rest wait in perms and quests.
+	perm    *permCard
+	perms   []*permCard
+	quest   *questCard
+	quests  []*questCard
+	cardSeq int
 
 	flash      string
 	flashUntil time.Time
@@ -253,8 +258,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case noteChangedMsg:
 		return m, m.noteChanged(msg)
 	case permAskMsg:
-		card := &permCard{req: msg.req, reply: msg.reply, at: time.Now(), shown: time.Now()}
-		if m.perm == nil {
+		m.cardSeq++
+		card := &permCard{req: msg.req, reply: msg.reply, at: time.Now(), shown: time.Now(), seq: m.cardSeq}
+		if m.perm == nil && m.quest == nil {
 			m.perm = card
 		} else {
 			m.perms = append(m.perms, card)
@@ -262,6 +268,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case permGoneMsg:
 		m.dropPerm(msg.reply)
+		return m, nil
+	case askMsg:
+		m.cardSeq++
+		card := &questCard{q: msg.q, reply: msg.reply, at: time.Now(), shown: time.Now(), seq: m.cardSeq, marked: make([]bool, len(msg.q.Options))}
+		if m.perm == nil && m.quest == nil {
+			m.quest = card
+		} else {
+			m.quests = append(m.quests, card)
+		}
+		return m, nil
+	case askGoneMsg:
+		m.dropQuest(msg.reply)
 		return m, nil
 	case turnDoneMsg:
 		m.endTurn(msg.err)
@@ -610,6 +628,12 @@ func (m *Model) quit() tea.Cmd {
 		}
 	}
 	m.perm, m.perms = nil, nil
+	for _, c := range append([]*questCard{m.quest}, m.quests...) {
+		if c != nil {
+			c.answer(agent.Answer{Dismissed: true})
+		}
+	}
+	m.quest, m.quests = nil, nil
 	return tea.Quit
 }
 

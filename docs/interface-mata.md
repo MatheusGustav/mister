@@ -69,7 +69,7 @@ O tema é escuro e pinta o próprio fundo (`tea.View.BackgroundColor`), então n
 - **Abas:** com pelo menos uma thread na sessão, a faixa de abas fica acima do campo na conversa do host e na thread aberta (seção 7).
 - **Linha de trabalho:** aparece só enquanto o host trabalha; mostra o tempo e lembra do Esc.
 - **Campo:** cresce até 6 linhas, depois rola por dentro. Texto de ajuda quando vazio: "Escreva ao Mister…" (na thread aberta, "Escreva à thread 1…").
-- **Rodapé:** esquerda = teclas do contexto atual; os últimos pares somem quando falta espaço. Direita: na thread aberta, o estado dela (seção 7.2); nas outras telas, a memória do Mister com uma barra de 10 células contra o teto (ouro acima de 80%), ou `memória 3,1 GB · sem teto` quando não há limite. Com o cartão de permissão ou a gaveta abertos, ou com o foco nas abas, o rodapé é só das teclas deles. O modo atual aparece na barra: `modo permissão` em apagado ou `modo automático` em ouro.
+- **Rodapé:** esquerda = teclas do contexto atual; os últimos pares somem quando falta espaço. Direita: na thread aberta, o estado dela (seção 7.2); nas outras telas, a memória do Mister com uma barra de 10 células contra o teto (ouro acima de 80%), ou `memória 3,1 GB · sem teto` quando não há limite. Com o cartão de permissão, o de pergunta ou a gaveta abertos, ou com o foco nas abas, o rodapé é só das teclas deles. O modo atual aparece na barra: `modo permissão` em apagado ou `modo automático` em ouro.
 
 ## 6. Conversa (tela C1)
 
@@ -110,7 +110,7 @@ O Mosaico (Ctrl+T, `/threads`), com os cartões, o espiar e o gráfico de ativid
 
 - A primeira aba é `host`. Depois, uma por thread: número e sinal do estado na cor dele (`◉` ceu rodando, `◇` na fila ou esperando resposta, `✓` folha concluída, `✗` coral caiu ou parou).
 - A aba aberta (o que está no miolo) é uma etiqueta ouro com o nome. A aba escolhida, enquanto se navega, tem fundo claro (`texto`) com letra `chao` em negrito, e também mostra o nome. Os nomes são cortados em 24 colunas.
-- **Entrar:** ↑ no campo sobe pelas linhas do texto; na primeira linha, passa o foco às abas, na aba aberta. O cursor do campo some enquanto o foco está nas abas. Com a gaveta aberta ou o cartão de permissão expandido, o ↑ continua deles.
+- **Entrar:** ↑ no campo sobe pelas linhas do texto; na primeira linha, passa o foco às abas, na aba aberta. O cursor do campo some enquanto o foco está nas abas. Com a gaveta aberta ou o cartão de permissão expandido, o ↑ continua deles. Com o cartão de pergunta aberto, o ↑ escolhe a opção (campo vazio) ou fica no campo (campo com texto).
 - **Nas abas:** ← → escolhem; Enter abre a escolhida (na aba `host`, volta à conversa do host); Esc ou ↓ voltam ao campo sem trocar. Qualquer outra tecla volta ao campo e vai para ele.
 - Alt+1 … Alt+0 abrem a thread 1 a 10 de qualquer tela, sem passar pelas abas.
 - Se as abas não cabem na largura, a faixa mostra uma janela em volta da escolhida (ou da aberta, fora da navegação), com `‹` e `›` em apagado do lado que tem mais.
@@ -120,7 +120,7 @@ O Mosaico (Ctrl+T, `/threads`), com os cartões, o espiar e o gráfico de ativid
 - Barra: `thread 1 · rotas-api`; à direita tempo, memória e a worktree.
 - Primeiro bloco (`s2`): etiqueta ` host pediu ` e a tarefa que o host passou.
 - Depois, a conversa da própria thread com as mesmas peças da seção 6; a etiqueta de quem fala é ` thread 1 ` (ceu).
-- Esc, com nada na frente (gaveta, cartão de permissão, abas), para a thread aberta. Na conversa do host, o Esc segue a seção 11.
+- Esc, com nada na frente (gaveta, cartão de permissão ou de pergunta, abas), para a thread aberta. Na conversa do host, o Esc segue a seção 11.
 
 **Mensagem direta.** Com uma thread aberta, o que se envia vai para ela, não para o host. Os prefixos `/`, `#` e `!` funcionam como na conversa do host. A mensagem aparece na conversa da thread como ` você `, e a linha de aviso diz o que aconteceu com ela:
 
@@ -225,6 +225,11 @@ Some na primeira mensagem enviada.
 | Enter | abas | abre a aba escolhida; na aba `host`, volta à conversa do host |
 | ↓ | abas | volta ao campo sem trocar |
 | Enter | thread aberta | envia a mensagem direto à thread (seção 7.2) |
+| ↑ ↓ | cartão de pergunta, campo vazio | escolhem a opção (seção 15.3) |
+| Enter | cartão de pergunta | responde a escolhida (escolha única) ou as marcadas (várias); com texto no campo, responde com o texto |
+| 1 … 9 | cartão de pergunta, campo vazio | escolha única: responde com a opção; várias: marca ou desmarca; o último número vai para "Outra resposta" |
+| Espaço | cartão de pergunta, várias, campo vazio | marca ou desmarca a opção escolhida |
+| Esc | cartão de pergunta | dispensa a pergunta sem responder |
 | Ctrl+R | campo | busca no histórico |
 | Arrastar o mouse | qualquer | seleciona e copia ao soltar |
 | Backspace, Delete | campo com texto selecionado | apaga o selecionado |
@@ -280,7 +285,8 @@ Organização sugerida: um modelo raiz com barra, campo e rodapé, e um miolo qu
 - **Aprovado:** comandos em português.
 - **Aprovado:** Shift+Tab alterna entre modo permissão e modo automático. Não há modo plano.
 - **Aprovado:** no modo automático, quem barra as ações destrutivas ou irreversíveis é uma lista de regras fixas. Quando uma regra pega, o Mister pede permissão e Enter aprova (seção 15.2).
-- **Aprovado:** o cartão de pedido de permissão todo no verde claro (`folha`), sem amarelo (tela C8, seção 15.2).
+- **Aprovado (issue #10, substitui o cartão todo em `folha`):** o cartão de pedido de permissão na cor do campo (`s2`), como bloco separado acima do campo, igual à gaveta; o verde claro fica só na etiqueta (tela C8, seção 15.2).
+- **Aprovado (issue #10):** o host pergunta ao usuário com opções (`perguntar_usuario`), no mesmo cartão: escolha única ou várias, "Outra resposta" digitada, Esc dispensa. Só o host; a thread continua perguntando ao host (seção 15.3).
 - **Aprovado:** o Mister abre no modo automático; no modo permissão pede antes de escrever arquivo ou rodar comando; a primeira lista de regras é rascunho do Claude, para revisar no branch.
 
 ## 15. Mudanças no agente que esta interface pede
@@ -313,10 +319,36 @@ autores: [mister, voce]
 - **Modo automático:** roda sem perguntar, exceto o que bate numa lista de regras fixas de ações destrutivas ou irreversíveis. Nesse caso a ação para e o Mister mostra o cartão de pedido de permissão; Enter aprova e a ação roda, Esc nega.
 - A lista de regras ainda vai ser escrita. A checagem fica no `Authorizer`, por onde toda chamada de ferramenta já passa.
 - Pedido vindo de uma thread: o cartão aparece na conversa do host com a etiqueta da thread, e só ela espera; as outras seguem.
-- **Cartão (tela C8):** sobe logo acima do campo, como a gaveta. Um bloco `folha` só, com texto `chao`, sem amarelo. Linha 1: etiqueta ` pedido de permissão ` (folha sobre chao), a regra que pegou e, à direita, quem pediu (`host` ou `thread 3`) e a posição na fila (`1 de 2`). Depois: o que vai rodar, com o comando numa faixa `chao` com texto folha; o motivo em uma linha; o próximo pedido da fila, se houver; e as teclas `enter` aprova e roda, `esc` nega, `ctrl+o` mostra o comando inteiro. Aberto, o comando que não cabe rola com ↑ ↓ dentro do cartão, com a contagem de linhas acima e abaixo, e as teclas de responder ficam sempre à vista. Caracteres de controle do comando aparecem como símbolos (␛), para nada ficar escondido.
+- **Cartão (tela C8):** sobe logo acima do campo, como a gaveta, num bloco separado dele. Um bloco `s2` só (a cor do campo), com texto `texto`, sem amarelo. Linha 1: etiqueta `pedido de permissão` (folha em negrito sobre o s2), a regra que pegou e, à direita, quem pediu (`host` ou `thread 3`) e a posição na fila (`1 de 2`, contando permissões e perguntas). Depois: o que vai rodar, com o comando numa faixa `s1` com texto claro, como os recentes da gaveta; o motivo em uma linha; o próximo da fila, se houver (pedido ou pergunta); e as teclas, desenhadas como no rodapé (nome em `texto` negrito, descrição em apagado): `enter` aprova e roda, `esc` nega, `ctrl+o` mostra o comando inteiro. Aberto, o comando que não cabe rola com ↑ ↓ dentro do cartão, com a contagem de linhas acima e abaixo, e as teclas de responder ficam sempre à vista. Caracteres de controle do comando aparecem como símbolos (␛), para nada ficar escondido.
 - Enquanto o cartão está aberto, a linha de trabalho mostra `◇ parado esperando permissão · 12 s · as outras threads seguem`, e a ferramenta no cartão de ferramentas aparece como ` ◇ terminal ` com `esperando você` em ouro.
 - O Enter só aprova com o campo vazio. Com texto no campo, o Enter envia a mensagem e o pedido continua esperando; o rodapé avisa isso. Na memória, com texto na busca, o Enter busca. Um Enter dado menos de 0,6 s depois que o cartão aparece não aprova: era para o que estava na tela.
-- Vários pedidos ao mesmo tempo formam uma fila e aparecem um por vez.
+- Vários pedidos ao mesmo tempo formam uma fila e aparecem um por vez. Pedidos e perguntas (seção 15.3) estão na mesma fila, na ordem de chegada.
+
+### 15.3 Perguntas do Mister ao usuário
+
+O host pergunta ao usuário com a ferramenta `perguntar_usuario`: uma pergunta por chamada, de 2 a 6 opções, para regra de negócio ou escolha que é do usuário. A thread não tem essa ferramenta e continua perguntando ao host (`perguntar_host`).
+
+```
+  pergunta do Mister                                    host
+  Onde a memória aparece na conversa do host?
+  › 1  No rodapé, com a barra
+    2  Só quando passar de 80%
+    3  Em lugar nenhum
+    4  Outra resposta (digite)
+  ↑↓ escolher   enter responde   esc dispensa
+```
+
+- **Cartão:** o mesmo bloco `s2` do pedido de permissão, acima do campo. Linha 1: etiqueta `pergunta do Mister` (folha em negrito) e, à direita, quem pergunta e, com mais de um cartão esperando, `1 de N`. A pergunta em negrito, quebrada em até 3 linhas. As opções numeradas, uma por linha, cortadas com `…` se não cabem; a escolhida com `›` e em ouro negrito.
+- **"Outra resposta (digite)"** é sempre a última opção, posta pelo Mister; o modelo não a manda. O que se escreve no campo com o cartão aberto é essa resposta: a opção passa a mostrar `Outra resposta: <texto>` e fica escolhida.
+- **Escolha única:** ↑ ↓ escolhem e Enter responde; o número da opção (1 a 9) responde direto. Enter em "Outra resposta" sem texto pede para escrever.
+- **Várias** (o modelo pede na chamada): cada opção tem `[ ]`; Espaço ou o número marcam e desmarcam, Enter confirma as marcadas. Sem nada marcado nem texto, o Enter avisa. Texto no campo responde junto com as marcadas.
+- **Enter com texto no campo** responde com o texto, nos dois modos, e limpa o campo. Com o campo vazio, as setas, o Espaço e os números são do cartão; com texto, vão para o campo.
+- **Esc** dispensa: o modelo recebe que o usuário dispensou a pergunta, sem resposta.
+- O modelo recebe o número e o texto de cada opção escolhida, e o texto escrito, como resposta do usuário.
+- Como no pedido de permissão, um Enter ou número dado menos de 0,6 s depois que o cartão aparece não responde.
+- Enquanto o cartão está aberto, a linha de trabalho mostra `◇ parado esperando sua resposta · 12 s · as outras threads seguem`, e o rodapé mostra só as teclas do cartão.
+- Sem a interface (chat de linha, testes), a ferramenta falha e diz ao modelo para fazer a pergunta na resposta, com as opções numeradas.
+- Se o host para (Esc, sair) com a pergunta aberta, o cartão some sozinho.
 
 ## 16. Decisões tomadas na implementação
 
@@ -344,9 +376,9 @@ Tomadas no branch `interface`, sem o dono por perto. Cada uma é fácil de rever
 **Abas e mensagem direta (issue #11)**
 
 - ↓ na última linha do campo não faz nada: sem o ↑ no histórico, não há para onde o ↓ avançar. O ↑ entra nas abas na primeira linha lógica do texto (a que começa depois de um Enter), não na primeira linha quebrada pela largura.
-- O foco nas abas vem antes do cartão de permissão: com o foco nelas, Enter e Esc são das abas e não aprovam nem negam. Fora delas, o cartão continua na frente.
+- O foco nas abas vem antes dos cartões de permissão e de pergunta: com o foco nelas, Enter e Esc são das abas e não aprovam, negam nem respondem. Fora delas, o cartão continua na frente. Um número com o foco nas abas tira o foco delas e chega ao cartão de pergunta.
 - Qualquer tecla que não seja das abas tira o foco delas e vai para o campo, para não prender quem começou a digitar.
-- Com o cartão de permissão ou a gaveta abertos, ou com o foco nas abas, o lado direito do rodapé some e fica só com as teclas deles (em 80 colunas, a memória ou o estado da thread cortariam o "esc volta ao campo").
+- Com o cartão de permissão, o de pergunta ou a gaveta abertos, ou com o foco nas abas, o lado direito do rodapé some e fica só com as teclas deles (em 80 colunas, a memória ou o estado da thread cortariam o "esc volta ao campo").
 - `/fila` deixou de abrir uma tela: põe o foco nas abas, na primeira da fila, e diz por que ela espera.
 - Na thread aberta, a linha de trabalho do host não lembra do Esc, porque ali o Esc para a thread.
 - A mensagem direta aparece na conversa da thread logo no envio; se o agente recusa (thread que não existe, worktree apagada), ela sai da conversa e volta ao campo.
@@ -386,7 +418,7 @@ Tomadas no branch `interface`, sem o dono por perto. Cada uma é fácil de rever
 - Caminho escrito com variável ou substituição (`$HOME/x`, `"$f"`, `$(pwd)`) pergunta quando é alvo de `rm`, `chmod` e parentes, redirecionamento, `tee`, ou das escritas abaixo: a regra não sabe para onde ele aponta. O mesmo vale para os arquivos que `xargs` lê da entrada e para o programa cujo nome o shell monta (`$EDITOR x`, `$(printf rm)`). Decidido pelo dono; um classificador melhor fica para depois (issue #7).
 - "Escrever fora da pasta" pega também copiar por cima (`cp`, `install`, `ln`), mover (`mv`), esvaziar (`truncate`), editar (`sed -i`) e `rsync` para fora da pasta ou para outra máquina. Chaves (`{a,b}`) são expandidas antes de olhar o caminho.
 - "Comandos que a regra não vê": um shell lendo comandos da entrada (`echo ... | bash`, `bash <<< ...`) ou `sh -c`/`eval` aninhados além de 3 camadas perguntam.
-- Um pedido por vez na tela; os outros esperam, e o cartão mostra "1 de N".
+- Um cartão por vez na tela; os outros esperam, e o cartão mostra "1 de N". Pedidos de permissão e perguntas formam uma fila só, na ordem de chegada (um número de chegada em cada cartão); o "Depois deste" do pedido mostra também uma pergunta.
 - O chat de linha não tem como perguntar: nele, o que uma regra pega é recusado e o agente é avisado para mostrar o comando ao usuário.
 
 **Ambiente**

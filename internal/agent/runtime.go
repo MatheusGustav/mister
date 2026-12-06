@@ -75,6 +75,10 @@ type Runtime struct {
 	pumpMu     sync.Mutex
 	retryEvery time.Duration
 
+	// askMu guards questioner, the screen that asks the user (perguntar_usuario).
+	askMu      sync.RWMutex
+	questioner Questioner
+
 	mu       sync.Mutex
 	hostMeta AgentMeta
 	created  time.Time

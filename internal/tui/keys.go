@@ -54,6 +54,11 @@ func (m *Model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
+	// The question card too, the same way.
+	if m.quest != nil && m.questKey(msg) {
+		return m, nil
+	}
+
 	switch k {
 	case "ctrl+c":
 		if time.Since(m.ctrlCAt) < twice {
@@ -257,6 +262,8 @@ type permCard struct {
 	// scroll is the first row of the command shown when it is open.
 	scroll   int
 	answered bool
+	// seq is the order the card came in, among permissions and questions.
+	seq int
 }
 
 func (c *permCard) answer(ok bool) {
@@ -277,27 +284,196 @@ func (m *Model) answerPerm(ok bool) {
 	} else {
 		m.setFlash(gFail+" negado", twice)
 	}
-	m.nextPerm()
+	m.nextCard()
 }
 
-func (m *Model) nextPerm() {
-	m.perm = nil
-	if len(m.perms) > 0 {
+// nextCard puts in front the card that came first among those waiting,
+// permission or question.
+func (m *Model) nextCard() {
+	m.perm, m.quest = nil, nil
+	switch {
+	case len(m.perms) > 0 && (len(m.quests) == 0 || m.perms[0].seq < m.quests[0].seq):
 		m.perm, m.perms = m.perms[0], m.perms[1:]
 		m.perm.shown = time.Now()
+	case len(m.quests) > 0:
+		m.quest, m.quests = m.quests[0], m.quests[1:]
+		m.quest.shown = time.Now()
 	}
+}
+
+// nextIsQuestion says the card after the one in front is a question.
+func (m *Model) nextIsQuestion() bool {
+	return len(m.quests) > 0 && (len(m.perms) == 0 || m.quests[0].seq < m.perms[0].seq)
 }
 
 // dropPerm takes away a card whose agent stopped waiting.
 func (m *Model) dropPerm(reply chan bool) {
 	if m.perm != nil && m.perm.reply == reply {
 		m.perm.answered = true
-		m.nextPerm()
+		m.nextCard()
 		return
 	}
 	for i, c := range m.perms {
 		if c.reply == reply {
 			m.perms = append(m.perms[:i], m.perms[i+1:]...)
+			return
+		}
+	}
+}
+
+// Question card (perguntar_usuario).
+
+type questCard struct {
+	q     agent.Question
+	reply chan agent.Answer
+	at    time.Time
+	// shown is when the card came to the front.
+	shown time.Time
+	seq   int
+	// sel is the option under the cursor; len(q.Options) is "Outra resposta".
+	sel int
+	// marked are the options checked with Space, when q.Multi.
+	marked   []bool
+	answered bool
+}
+
+func (c *questCard) answer(a agent.Answer) {
+	if c.answered {
+		return
+	}
+	c.answered = true
+	select {
+	case c.reply <- a:
+	default:
+	}
+}
+
+// chosen are the options checked, in order.
+func (c *questCard) chosen() []int {
+	var out []int
+	for i, on := range c.marked {
+		if on {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+func (m *Model) answerQuest(a agent.Answer) {
+	m.quest.answer(a)
+	if a.Dismissed {
+		m.setFlash(gFail+" pergunta dispensada", twice)
+	} else {
+		m.setFlash(gDone+" respondido", twice)
+	}
+	m.nextCard()
+}
+
+// questTyped is the answer written in the field while the question card is
+// open. On the memory screen the keys go to its search, not to the field.
+func (m *Model) questTyped() string {
+	if m.screen == scrMemoria {
+		return ""
+	}
+	return strings.TrimSpace(m.ed.Value())
+}
+
+// questKey handles a key with the question card in front and says if it was
+// the card's. Esc dismisses; ↑↓ choose; Enter answers; Space checks an option
+// when many can be chosen; a number picks its option. Any other key goes on
+// to the field, and what is written there is the "other answer".
+func (m *Model) questKey(msg tea.KeyPressMsg) bool {
+	c := m.quest
+	k := msg.String()
+	n := len(c.q.Options)
+	inMem := m.screen == scrMemoria
+	// busy: the memory screen is using the keys (its search or a note being
+	// edited), so only Esc is the card's.
+	busy := inMem && (m.mem.editing || !m.mem.search.Empty())
+	free := !busy && (inMem || m.ed.Empty())
+	typed := m.questTyped()
+	ready := time.Since(c.shown) >= permGuard
+
+	switch {
+	case k == "esc":
+		m.answerQuest(agent.Answer{Dismissed: true})
+		return true
+	case busy:
+		return false
+	case k == "enter":
+		if !ready {
+			return true
+		}
+		switch {
+		case typed != "":
+			a := agent.Answer{Text: typed}
+			if c.q.Multi {
+				a.Chosen = c.chosen()
+			}
+			m.ed.Reset()
+			m.drawer.close()
+			m.answerQuest(a)
+		case c.q.Multi && len(c.chosen()) == 0:
+			m.setFlash("marque as opções com espaço, ou escreva a resposta", twice)
+		case c.q.Multi:
+			m.answerQuest(agent.Answer{Chosen: c.chosen()})
+		case c.sel >= n:
+			m.setFlash("escreva a resposta no campo", twice)
+		default:
+			m.answerQuest(agent.Answer{Chosen: []int{c.sel}})
+		}
+		return true
+	case !free:
+		// With text in the field the arrows move in it, but ↑ does not leave
+		// it for the tabs while the card waits.
+		return k == "up" && m.ed.atFirstLine()
+	case k == "up":
+		c.sel = max(c.sel-1, 0)
+		return true
+	case k == "down":
+		c.sel = min(c.sel+1, n)
+		return true
+	case k == "space":
+		switch {
+		case !c.q.Multi:
+		case c.sel < n:
+			c.marked[c.sel] = !c.marked[c.sel]
+		default:
+			m.setFlash("escreva a resposta no campo", twice)
+		}
+		return true
+	}
+	if len(k) == 1 && k[0] >= '1' && k[0] <= '9' {
+		d := int(k[0] - '0')
+		switch {
+		case d > n+1:
+			return false
+		case d == n+1:
+			c.sel = n
+		case c.q.Multi:
+			c.sel = d - 1
+			c.marked[d-1] = !c.marked[d-1]
+		case ready:
+			c.sel = d - 1
+			m.answerQuest(agent.Answer{Chosen: []int{d - 1}})
+		default:
+			c.sel = d - 1
+		}
+		return true
+	}
+	return false
+}
+
+// dropQuest takes away a question whose agent stopped waiting.
+func (m *Model) dropQuest(reply chan agent.Answer) {
+	if m.quest != nil && m.quest.reply == reply {
+		m.quest.answered = true
+		m.nextCard()
+		return
+	}
+	for i, c := range m.quests {
+		if c.reply == reply {
+			m.quests = append(m.quests[:i], m.quests[i+1:]...)
 			return
 		}
 	}

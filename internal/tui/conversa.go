@@ -275,6 +275,7 @@ var toolLabels = map[string]string{
 	"tirar_print": "print", "pesquisar_web": "web", "delegar": "delegar", "aguardar_threads": "aguardar",
 	"continuar_thread": "continuar", "listar_threads": "threads", "anotar_memoria": "memória", "buscar_memoria": "memória",
 	"editar_memoria": "memória", "reescrever_memoria": "memória", "excluir_memoria": "memória", "perguntar_host": "pergunta",
+	"perguntar_usuario": "pergunta",
 }
 
 func toolLabel(name string) string {

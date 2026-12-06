@@ -70,6 +70,8 @@ func (m *Model) render() string {
 	switch {
 	case m.perm != nil:
 		over = append(over, m.viewPerm(h-len(top)-len(field)-len(foot)-len(work)-len(over)-3)...)
+	case m.quest != nil:
+		over = append(over, m.viewQuest()...)
 	case m.drawer.open:
 		over = append(over, m.viewDrawer()...)
 	}
@@ -77,7 +79,7 @@ func (m *Model) render() string {
 	if middle < 3 {
 		// The card or the drawer gives way first: the card from its top, so
 		// the keys to answer stay.
-		if cut := 3 - middle; m.perm != nil {
+		if cut := 3 - middle; m.perm != nil || m.quest != nil {
 			over = over[min(cut, len(over)):]
 		} else {
 			over = over[:max(len(over)-cut, 0)]
@@ -213,6 +215,9 @@ func (m *Model) viewWorkLine() string {
 	if m.perm != nil {
 		return line(w, base, sg("  ", style{}), sg(gMemory, fg(palette.ouro)), dim(fmt.Sprintf(" parado esperando permissão · %s · as outras threads seguem", time.Since(m.perm.at).Round(time.Second))))
 	}
+	if m.quest != nil {
+		return line(w, base, sg("  ", style{}), sg(gMemory, fg(palette.ouro)), dim(fmt.Sprintf(" parado esperando sua resposta · %s · as outras threads seguem", time.Since(m.quest.at).Round(time.Second))))
+	}
 	if m.working {
 		took := time.Since(m.turnStart).Round(time.Second)
 		if m.screen == scrThread {
@@ -246,6 +251,16 @@ func (m *Model) viewFooter() string {
 			left := []seg{sg("  ", style{}), dim("com texto no campo, "), key("enter"), dim(" envia a mensagem e o pedido continua esperando")}
 			return line(w, style{bg: palette.chao}, left...)
 		}
+	case m.quest != nil:
+		if m.questTyped() != "" {
+			left := []seg{sg("  ", style{}), dim("com texto no campo, "), key("enter"), dim(" responde com ele")}
+			return line(w, style{bg: palette.chao}, left...)
+		}
+		if m.quest.q.Multi {
+			hints = []hint{{"↑↓", "escolher"}, {"espaço", "marca"}, {"enter", "confirma"}, {"esc", "dispensa"}}
+		} else {
+			hints = []hint{{"↑↓", "escolher"}, {"enter", "responde"}, {"esc", "dispensa"}}
+		}
 	case m.drawer.open:
 		hints = []hint{{"↑↓", "escolher"}, {"tab", "completar"}, {"enter", "executar"}, {"esc", "fecha"}}
 	case m.screen == scrThread:
@@ -271,7 +286,7 @@ func (m *Model) viewFooter() string {
 		}
 		return segs
 	}
-	if m.perm == nil && !m.drawer.open && !m.tabs {
+	if m.perm == nil && m.quest == nil && !m.drawer.open && !m.tabs {
 		// Room for the right side: the line, less the first pair, the gap
 		// between the sides and the margin on the right.
 		room := w - segsWidth(segsOf(hints[:1])) - 3 - 2
@@ -493,64 +508,98 @@ func (m *Model) drawerItem(it item, width int, chosen bool) []seg {
 	return []seg{sg(name, style{bold: true}), sg(desc, fg(palette.apagadoS3)), sg(short, fg(palette.apagadoS3))}
 }
 
-// viewPerm draws the permission card: a block of the light green, rising
+// cardLabel is the etiqueta of a card: bold light green over the card's
+// color, the field's. Without colors it becomes [text].
+func cardLabel(text string) seg {
+	if plain {
+		return seg{text: "[" + text + "]"}
+	}
+	return seg{text: text, st: bold(palette.folha)}
+}
+
+// cardStrip is the band a command goes in on a card, darker than the card,
+// as the recent commands of the drawer.
+func cardStrip(text string) seg {
+	if plain {
+		return seg{text: "[" + strings.TrimSpace(text) + "]"}
+	}
+	return seg{text: " " + text + " ", st: style{fg: palette.texto, bg: palette.s1}}
+}
+
+// whoAsks names the agent behind a card: the host or the thread.
+func (m *Model) whoAsks(id string) string {
+	if id == "" || id == agent.HostID {
+		return "host"
+	}
+	for _, t := range m.threads {
+		if t.ID == id {
+			return fmt.Sprintf("thread %d · %s", t.Number, t.ID)
+		}
+	}
+	return id
+}
+
+// cardsWaiting counts the cards waiting for the user, the one on the screen
+// included: the permissions (the gate knows those not yet shown) and the
+// questions.
+func (m *Model) cardsWaiting() int {
+	perms := len(m.perms)
+	if m.perm != nil {
+		perms++
+	}
+	if g := m.opts.Gate; g != nil {
+		perms = max(perms, g.Waiting())
+	}
+	quests := len(m.quests)
+	if m.quest != nil {
+		quests++
+	}
+	return perms + quests
+}
+
+// viewPerm draws the permission card: a block of the field's color, rising
 // above the field, in at most height rows. The command opened with ctrl+o
 // scrolls inside the card, so the keys to answer are always on it.
 func (m *Model) viewPerm(height int) []string {
 	w := m.w
 	c := m.perm
 	inner := w - 8
-	who := "host"
-	if c.req.AgentID != "" && c.req.AgentID != agent.HostID {
-		who = c.req.AgentID
-		for _, t := range m.threads {
-			if t.ID == c.req.AgentID {
-				who = fmt.Sprintf("thread %d · %s", t.Number, t.ID)
-			}
-		}
-	}
-	total := 1 + len(m.perms)
-	if g := m.opts.Gate; g != nil {
-		total = max(total, g.Waiting())
-	}
-	dark := func(text string) seg {
-		if plain {
-			return seg{text: "[" + strings.TrimSpace(text) + "]"}
-		}
-		return seg{text: text, st: style{fg: palette.folha, bg: palette.chao, bold: true}}
-	}
-	ink := style{fg: palette.chao}
 	rule := "regra: " + c.req.Rule
 	if c.req.Rule == "" {
 		rule = "modo permissão"
 	}
 	rows := []row{
-		{left: []seg{dark(" pedido de permissão "), sg("  "+rule, ink)}, right: []seg{sg(who+" · ", ink), sg(fmt.Sprintf("1 de %d", total), style{fg: palette.chao, bold: true})}},
+		{left: []seg{cardLabel("pedido de permissão"), sg("  "+rule, style{})}, right: []seg{sg(m.whoAsks(c.req.AgentID)+" · ", style{}), sg(fmt.Sprintf("1 de %d", m.cardsWaiting()), style{bold: true})}},
 		{},
-		{left: []seg{sg(whatItDoes(c.req), ink)}},
+		{left: []seg{sg(whatItDoes(c.req), style{})}},
 	}
 	var tail []row
 	tail = append(tail, row{})
-	tail = append(tail, row{left: []seg{sg("Por que parou: "+c.req.Reason+".", ink)}})
-	if len(m.perms) > 0 {
+	tail = append(tail, row{left: []seg{sg("Por que parou: "+c.req.Reason+".", style{})}})
+	switch {
+	case m.nextIsQuestion():
+		tail = append(tail, row{left: []seg{sg("Depois deste: ", style{}), sg(clip("pergunta do "+m.whoAsks(m.quests[0].q.AgentID)+": "+visible(oneLine(m.quests[0].q.Text)), inner-16), style{bold: true})}})
+	case len(m.perms) > 0:
 		next := m.perms[0].req
-		tail = append(tail, row{left: []seg{sg("Depois deste: ", ink), sg(clip(next.AgentID+" quer "+visible(oneLine(next.Target)), inner-16), style{fg: palette.chao, bold: true})}})
+		tail = append(tail, row{left: []seg{sg("Depois deste: ", style{}), sg(clip(next.AgentID+" quer "+visible(oneLine(next.Target)), inner-16), style{bold: true})}})
 	}
 	tail = append(tail, row{})
-	keys := []seg{dark(" enter "), sg(" aprova e roda    ", ink), dark(" esc "), sg(" nega    ", ink), dark(" ctrl+o "), sg(" comando inteiro", ink)}
+	keys := []seg{key("enter"), dim(" aprova e roda   "), key("esc"), dim(" nega   "), key("ctrl+o"), dim(" comando inteiro")}
 	if c.expanded {
-		keys = append(keys, sg("    ", ink), dark(" ↑↓ "), sg(" rolam", ink))
+		keys = append(keys, dim("   "), key("↑↓"), dim(" rolam"))
 	}
 	tail = append(tail, row{left: keys})
 
 	target := c.req.Target
 	if !c.expanded {
-		rows = append(rows, row{left: []seg{dark(" " + clip(visible(oneLine(target)), inner-2) + " ")}})
-		return blockRows(w, 2, 2, palette.folha, palette.chao, append(rows, tail...))
+		// The strip adds a space on each side, and blockRows keeps one column
+		// free before the right pad.
+		rows = append(rows, row{left: []seg{cardStrip(clip(visible(oneLine(target)), inner-3))}})
+		return blockRows(w, 2, 2, palette.s2, palette.chao, append(rows, tail...))
 	}
 	var lines []string
 	for _, l := range strings.Split(target, "\n") {
-		for _, r := range wrapSegs([]seg{sg(visible(l), style{})}, inner-2) {
+		for _, r := range wrapSegs([]seg{sg(visible(l), style{})}, inner-3) {
 			text := ""
 			for _, s := range r {
 				text += s.text
@@ -568,15 +617,84 @@ func (m *Model) viewPerm(height int) []string {
 	c.scroll = max(min(c.scroll, len(lines)-room), 0)
 	end := min(c.scroll+room, len(lines))
 	if marks && c.scroll > 0 {
-		rows = append(rows, row{left: []seg{sg(fmt.Sprintf("%s %d linhas acima", gMore, c.scroll), ink)}})
+		rows = append(rows, row{left: []seg{dim(fmt.Sprintf("%s %d linhas acima", gMore, c.scroll))}})
 	}
 	for _, l := range lines[c.scroll:end] {
-		rows = append(rows, row{left: []seg{dark(" " + l + " ")}})
+		rows = append(rows, row{left: []seg{cardStrip(l)}})
 	}
 	if marks && end < len(lines) {
-		rows = append(rows, row{left: []seg{sg(fmt.Sprintf("%s %d linhas abaixo", gMore, len(lines)-end), ink)}})
+		rows = append(rows, row{left: []seg{dim(fmt.Sprintf("%s %d linhas abaixo", gMore, len(lines)-end))}})
 	}
-	return blockRows(w, 2, 2, palette.folha, palette.chao, append(rows, tail...))
+	return blockRows(w, 2, 2, palette.s2, palette.chao, append(rows, tail...))
+}
+
+// viewQuest draws the question card of perguntar_usuario: a block of the
+// field's color like the permission card, the options numbered one per row
+// and "Outra resposta" last, which is what is written in the field.
+func (m *Model) viewQuest() []string {
+	w := m.w
+	c := m.quest
+	// What fits between the pads: blockRows keeps one column free before the
+	// right pad, so a row of w-8 columns would lose its last one.
+	inner := w - 9
+	n := len(c.q.Options)
+	typed := m.questTyped()
+	right := []seg{sg(m.whoAsks(c.q.AgentID), style{})}
+	if total := m.cardsWaiting(); total > 1 {
+		right = append(right, sg(" · ", style{}), sg(fmt.Sprintf("1 de %d", total), style{bold: true}))
+	}
+	rows := []row{{left: []seg{cardLabel("pergunta do Mister")}, right: right}}
+	// The question wraps in up to three rows; the third is cut if it is more.
+	text := wrapSegs([]seg{sg(visible(oneLine(c.q.Text)), style{bold: true})}, inner)
+	if len(text) > 3 {
+		var rest string
+		for _, r := range text[2:] {
+			for _, s := range r {
+				rest += s.text
+			}
+		}
+		text = append(text[:2], []seg{sg(clip(strings.TrimSpace(rest), inner), style{bold: true})})
+	}
+	for _, r := range text {
+		rows = append(rows, row{left: r})
+	}
+	sel := c.sel
+	if typed != "" {
+		sel = n
+	}
+	for i := 0; i <= n; i++ {
+		on := i == sel
+		mark := sg("  ", style{})
+		st := style{}
+		if on {
+			mark, st = sg(gField+" ", bold(palette.ouro)), bold(palette.ouro)
+		}
+		head := fmt.Sprintf("%d  ", i+1)
+		if c.q.Multi {
+			box := "[ ] "
+			if (i < n && c.marked[i]) || (i == n && typed != "") {
+				box = "[x] "
+			}
+			head += box
+		}
+		opt := "Outra resposta (digite)"
+		if i < n {
+			opt = c.q.Options[i]
+		} else if typed != "" {
+			opt = "Outra resposta: " + typed
+		}
+		opt = clip(visible(oneLine(opt)), max(inner-2-textWidth(head), 1))
+		rows = append(rows, row{left: []seg{mark, sg(head, st), sg(opt, st)}})
+	}
+	keys := []seg{key("↑↓"), dim(" escolher   ")}
+	if c.q.Multi {
+		keys = append(keys, key("espaço"), dim(" marca   "), key("enter"), dim(" confirma   "))
+	} else {
+		keys = append(keys, key("enter"), dim(" responde   "))
+	}
+	keys = append(keys, key("esc"), dim(" dispensa"))
+	rows = append(rows, row{left: keys})
+	return blockRows(w, 2, 2, palette.s2, palette.chao, rows)
 }
 
 func whatItDoes(req permission.Request) string {

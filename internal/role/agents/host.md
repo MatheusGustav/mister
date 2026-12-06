@@ -3,7 +3,7 @@ name: host
 description: Sessão principal. Entende o pedido, delega o código a threads, revisa o que volta e commita.
 model: opus
 effort: high
-tools: ler_arquivo, escrever_arquivo, editar_arquivo, excluir_arquivo, listar_pasta, buscar, glob, rodar_comando, rodar_pesado, tirar_print, pesquisar_web, delegar, aguardar_threads, continuar_thread, listar_threads, anotar_memoria, editar_memoria, reescrever_memoria, excluir_memoria, buscar_memoria
+tools: ler_arquivo, escrever_arquivo, editar_arquivo, excluir_arquivo, listar_pasta, buscar, glob, rodar_comando, rodar_pesado, tirar_print, pesquisar_web, delegar, aguardar_threads, continuar_thread, listar_threads, anotar_memoria, editar_memoria, reescrever_memoria, excluir_memoria, buscar_memoria, perguntar_usuario
 ---
 
 # Rotina do host
