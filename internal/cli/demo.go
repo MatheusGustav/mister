@@ -145,6 +145,27 @@ func (s *demoScene) fits(cols, rows int) bool {
 
 // frame draws the scene as it is t seconds after the start.
 func (s *demoScene) frame(t float64, mode canvas.ColorMode) string {
+	s.paint(t, true)
+	return s.canvas.Frame(mode)
+}
+
+// demoBanner is a still of the scene, with the title and without the hint,
+// for the start screen of the chat.
+func demoBanner(cols, rows int) []string {
+	if cols < 10 || rows < 4 {
+		return nil
+	}
+	s := newDemoScene(cols, rows)
+	s.paint(2.2, false)
+	mode := canvas.TrueColor
+	if os.Getenv("NO_COLOR") != "" {
+		mode = canvas.NoColor
+	}
+	return s.canvas.Lines(mode)
+}
+
+// paint draws the scene on the canvas as it is t seconds after the start.
+func (s *demoScene) paint(t float64, hint bool) {
 	c := s.canvas
 	c.Clear()
 
@@ -166,9 +187,12 @@ func (s *demoScene) frame(t float64, mode canvas.ColorMode) string {
 	cols, rows := c.Size()
 	// The title scrambles in for a moment every few seconds.
 	settle := math.Mod(t, 6) / 1.2
+	if !hint {
+		c.Text((cols-len(demoTitle))/2, rows-1, demoTitle, demoTitleColor)
+		return
+	}
 	c.Text((cols-len(demoTitle))/2, rows-3, canvas.Scramble(demoTitle, settle, int(t*20)), demoTitleColor)
 	c.Text((cols-len(demoHint))/2, rows-2, demoHint, demoHintColor)
-	return c.Frame(mode)
 }
 
 // demoKnot samples the surface of a tube tied in a trefoil knot, with points

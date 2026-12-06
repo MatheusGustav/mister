@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +29,7 @@ import (
 	"github.com/MatheusGustav/mister/internal/role"
 	"github.com/MatheusGustav/mister/internal/safe"
 	"github.com/MatheusGustav/mister/internal/tool"
+	"github.com/MatheusGustav/mister/internal/tui"
 	"github.com/MatheusGustav/mister/internal/web"
 )
 
@@ -124,59 +126,91 @@ func (p *printer) status(format string, args ...any) {
 }
 
 func runChat(cmd *cobra.Command, deps Deps, opts chatOptions) error {
+	screen := fullScreen(cmd)
+	for {
+		next, err := runSession(cmd, deps, opts, screen)
+		if err != nil || next.Action == "" {
+			return err
+		}
+		// /limpar opens a new session, /retomar another saved one.
+		opts.resume, opts.session = false, ""
+		if next.Action == "retomar" {
+			opts.session = next.Session
+		}
+	}
+}
+
+// fullScreen says whether the chat takes the whole terminal: both ends are a
+// terminal and MISTER_LINHA does not ask for the line chat.
+func fullScreen(cmd *cobra.Command) bool {
+	if os.Getenv("MISTER_LINHA") != "" {
+		return false
+	}
+	in, inOK := cmd.InOrStdin().(*os.File)
+	out, outOK := cmd.OutOrStdout().(*os.File)
+	return inOK && outOK && term.IsTerminal(int(in.Fd())) && term.IsTerminal(int(out.Fd()))
+}
+
+func runSession(cmd *cobra.Command, deps Deps, opts chatOptions, screen bool) (tui.Result, error) {
 	ctx, cancel := context.WithCancel(cmd.Context())
 	defer cancel()
 	out := &printer{out: cmd.OutOrStdout(), err: cmd.ErrOrStderr()}
-	if screen, ok := cmd.OutOrStdout().(*os.File); ok && styled(screen) {
+	var bridge *tui.Bridge
+	logf := out.status
+	if screen {
+		bridge = tui.NewBridge()
+		logf = bridge.Notice
+	}
+	if tty, ok := cmd.OutOrStdout().(*os.File); ok && styled(tty) {
 		out.md = &markdown{width: func() int {
-			width, _, _ := term.GetSize(int(screen.Fd()))
+			width, _, _ := term.GetSize(int(tty.Fd()))
 			return width
 		}}
 	}
 
 	home, err := config.ResolveHome()
 	if err != nil {
-		return err
+		return tui.Result{}, err
 	}
 	if err := home.Ensure(); err != nil {
-		return err
+		return tui.Result{}, err
 	}
 	safe.SetLog(home.PanicLog())
 	cfg, err := home.Load()
 	if err != nil {
-		return err
+		return tui.Result{}, err
 	}
 	machine, machineErr := ram.ReadSystem()
 	memLimit := ram.Apply(ram.Limit(cfg.MemoryLimitMB, machine, machineErr))
 	project, err := os.Getwd()
 	if err != nil {
-		return fmt.Errorf("descobrindo a pasta atual: %w", err)
+		return tui.Result{}, fmt.Errorf("descobrindo a pasta atual: %w", err)
 	}
 	roles, err := role.Load(home.RolesDir(), filepath.Join(project, ".mister", "agents"))
 	if err != nil {
-		return err
+		return tui.Result{}, err
 	}
 	ownerRules, err := readOptional(home.RulesFile())
 	if err != nil {
-		return err
+		return tui.Result{}, err
 	}
 	projectRules, err := readOptional(filepath.Join(project, ProjectRulesFile))
 	if err != nil {
-		return err
+		return tui.Result{}, err
 	}
 	prov, err := deps.NewProvider()
 	if err != nil {
-		return err
+		return tui.Result{}, err
 	}
 
 	local := embed.NewLocal(home.EmbeddingDir())
 	local.Sources = deps.EmbeddingSources
-	local.Logf = func(format string, args ...any) { out.status("memória: "+format, args...) }
+	local.Logf = func(format string, args ...any) { logf("memória: "+format, args...) }
 	defer local.Close()
 	mem := memory.Open(home.MemoryDir(), home.IndexFile(), local, embed.Thresholds())
 	mem.SetProject(project)
 	registry := tool.NewRegistry()
-	searchLog := func(format string, args ...any) { out.status("busca: "+format, args...) }
+	searchLog := func(format string, args ...any) { logf("busca: "+format, args...) }
 	tools := append(tool.FileTools(), tool.SearchTools(home.RipgrepFile(), ripgrepOnDemand(home.RipgrepFile(), deps.RipgrepSource, searchLog))...)
 	tools = append(tools, tool.ShellTools(tool.DefaultShellLimits())...)
 	tools = append(tools, web.NewExa().Tool())
@@ -192,13 +226,13 @@ func runChat(cmd *cobra.Command, deps Deps, opts chatOptions) error {
 		PanicLog: home.PanicLog(),
 	})
 	if err != nil {
-		return err
+		return tui.Result{}, err
 	}
-	shots := browser.NewRemote(worker, func(format string, args ...any) { out.status("navegador: "+format, args...) })
+	shots := browser.NewRemote(worker, func(format string, args ...any) { logf("navegador: "+format, args...) })
 	defer shots.Close()
 	tools = append(tools, browser.NewTool(shots))
 	if err := registry.Register(tools...); err != nil {
-		return err
+		return tui.Result{}, err
 	}
 
 	// Automatic mode with the fixed rules. The line chat has no way to ask,
@@ -207,7 +241,7 @@ func runChat(cmd *cobra.Command, deps Deps, opts chatOptions) error {
 
 	sessionID, saved, err := pickSession(home, project, opts)
 	if err != nil {
-		return err
+		return tui.Result{}, err
 	}
 	// A resumed session keeps the agent and the model it started with, unless
 	// the flags ask for others.
@@ -232,6 +266,28 @@ func runChat(cmd *cobra.Command, deps Deps, opts chatOptions) error {
 		indexing.Wait()
 	}()
 
+	var hooks agent.Hooks
+	if screen {
+		hooks = bridge.Hooks()
+	} else {
+		hooks = agent.Hooks{
+			OnText: func(id, delta string) {
+				if id == agent.HostID {
+					out.text(delta)
+				}
+			},
+			OnToolCall: func(id string, call tool.Call) {
+				out.status("  › [%s] %s %s", id, call.Name, shorten(string(call.Input), 160))
+			},
+			OnToolResult: func(id string, call tool.Call, res tool.Result) {
+				if res.IsError {
+					out.status("  ✗ [%s] %s: %s", id, call.Name, shorten(res.Content, 200))
+				}
+			},
+			OnNotice: func(id, text string) { out.status("  · [%s] %s", id, text) },
+		}
+	}
+
 	rt, err := agent.NewRuntime(ctx, agent.Options{
 		Config:        cfg,
 		Provider:      prov,
@@ -248,25 +304,10 @@ func runChat(cmd *cobra.Command, deps Deps, opts chatOptions) error {
 		RoomForThread: ram.NewGuard(memLimit, cfg.FreeRAMMinPct).Check,
 		HostRole:      opts.role,
 		HostModel:     opts.model,
-		Hooks: agent.Hooks{
-			OnText: func(id, delta string) {
-				if id == agent.HostID {
-					out.text(delta)
-				}
-			},
-			OnToolCall: func(id string, call tool.Call) {
-				out.status("  › [%s] %s %s", id, call.Name, shorten(string(call.Input), 160))
-			},
-			OnToolResult: func(id string, call tool.Call, res tool.Result) {
-				if res.IsError {
-					out.status("  ✗ [%s] %s: %s", id, call.Name, shorten(res.Content, 200))
-				}
-			},
-			OnNotice: func(id, text string) { out.status("  · [%s] %s", id, text) },
-		},
+		Hooks:         hooks,
 	})
 	if err != nil {
-		return err
+		return tui.Result{}, err
 	}
 	defer func() {
 		if err := rt.Close(); err != nil {
@@ -275,16 +316,48 @@ func runChat(cmd *cobra.Command, deps Deps, opts chatOptions) error {
 	}()
 	if saved != nil {
 		if err := rt.Resume(*saved); err != nil {
-			return err
+			return tui.Result{}, err
 		}
+	}
+
+	if screen {
+		roleNames := make([]string, 0, len(roles))
+		for name := range roles {
+			roleNames = append(roleNames, name)
+		}
+		sort.Strings(roleNames)
+		return tui.Run(ctx, tui.Options{
+			Runtime:   rt,
+			Memory:    mem,
+			Gate:      gate,
+			Bridge:    bridge,
+			Project:   project,
+			SessionID: sessionID,
+			Resumed:   saved != nil,
+			Banner:    demoBanner,
+			Roles:     roleNames,
+			Sessions: func() ([]agent.SessionMeta, error) {
+				all, err := agent.ListSessions(home.SessionsDir())
+				var mine []agent.SessionMeta
+				for _, s := range all {
+					if s.Project == project {
+						mine = append(mine, s)
+					}
+				}
+				return mine, err
+			},
+			ConfigFile: home.ConfigFile(),
+		})
+	}
+
+	if saved != nil {
 		out.status("sessão %s retomada (%d threads)", sessionID, len(saved.Threads))
 	} else {
 		out.status("sessão %s em %s — /help mostra os comandos", sessionID, project)
 	}
-
 	in := newInput(cmd.InOrStdin(), cmd.ErrOrStderr(), out)
 	defer in.Close()
-	return chatLoop(ctx, cancel, in, out, rt)
+	return tui.Result{}, chatLoop(ctx, cancel, in, out, rt)
 }
 
 // recallFrom joins the two memories an agent receives by itself: the notes

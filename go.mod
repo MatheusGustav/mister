@@ -3,7 +3,9 @@ module github.com/MatheusGustav/mister
 go 1.27.4
 
 require (
+	charm.land/bubbletea/v2 v2.2.0
 	github.com/anthropics/anthropic-sdk-go/v2 v2.15.0
+	github.com/charmbracelet/x/ansi v0.12.0
 	github.com/chromedp/cdproto v0.160.1
 	github.com/chromedp/chromedp v0.24.0
 	github.com/spf13/cobra v1.10.2

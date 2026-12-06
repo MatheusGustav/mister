@@ -1,0 +1,626 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/MatheusGustav/mister/internal/agent"
+	"github.com/MatheusGustav/mister/internal/permission"
+)
+
+const (
+	minWidth  = 80
+	minHeight = 24
+	fieldMax  = 6
+)
+
+func (m *Model) View() tea.View {
+	v := tea.NewView(m.render())
+	v.AltScreen = true
+	v.WindowTitle = "mister · " + homeShort(m.opts.Project)
+	if !plain {
+		v.BackgroundColor = colorOf(palette.chao)
+	}
+	v.KeyboardEnhancements.ReportAlternateKeys = true
+	return v
+}
+
+func (m *Model) render() string {
+	if m.quitting {
+		return ""
+	}
+	w, h := m.w, m.h
+	if w == 0 || h == 0 {
+		return ""
+	}
+	if w < minWidth || h < minHeight {
+		msg := fmt.Sprintf("terminal pequeno demais (mínimo %d×%d)", minWidth, minHeight)
+		var out []string
+		for i := 0; i < h; i++ {
+			if i == h/2 {
+				out = append(out, line(w, style{fg: palette.texto, bg: palette.chao}, sg(strings.Repeat(" ", max((w-textWidth(msg))/2, 0)), style{}), sg(msg, style{})))
+			} else {
+				out = append(out, blank(w))
+			}
+		}
+		return strings.Join(out, "\n")
+	}
+
+	top := m.viewBar()
+	field := m.viewField()
+	foot := []string{m.viewFooter()}
+	var work []string
+	if l := m.viewWorkLine(); l != "" {
+		work = []string{l}
+	}
+	var over []string
+	switch {
+	case m.perm != nil:
+		over = m.viewPerm()
+	case m.drawer.open:
+		over = m.viewDrawer()
+	}
+	middle := h - len(top) - len(field) - len(foot) - len(work) - len(over)
+	if middle < 3 {
+		// The card or the drawer gives way first.
+		over = over[:max(len(over)-(3-middle), 0)]
+		middle = h - len(top) - len(field) - len(foot) - len(work) - len(over)
+	}
+
+	var body []string
+	switch m.screen {
+	case scrMosaico:
+		body = m.viewMosaic(middle)
+	case scrThread:
+		body = m.viewConversation(m.threadID, middle)
+	case scrMemoria:
+		body = m.viewMemory(middle)
+	case scrAjuda:
+		body = m.viewHelp(middle)
+	default:
+		if !m.started && len(m.conv(agent.HostID).entries) == 0 {
+			body = m.viewStart(middle)
+		} else {
+			body = m.viewConversation(agent.HostID, middle)
+		}
+	}
+	body = fit(body, middle, w)
+
+	out := make([]string, 0, h)
+	out = append(out, top...)
+	out = append(out, body...)
+	out = append(out, over...)
+	out = append(out, work...)
+	out = append(out, field...)
+	out = append(out, foot...)
+	return strings.Join(fit(out, h, w), "\n")
+}
+
+// viewBar is the top bar: the mark, where we are, the branch and the mode;
+// on the right, the model, the context used and the cache rate.
+func (m *Model) viewBar() []string {
+	w := m.w
+	meta, stats := m.opts.Runtime.HostInfo()
+	base := style{fg: palette.texto, bg: palette.s1}
+	left := []seg{sg("  ", style{}), label(gMark+" mister", palette.ouro), sg("  ", style{})}
+	switch m.screen {
+	case scrMemoria:
+		left = append(left, sg("memória", style{}))
+	case scrAjuda:
+		left = append(left, sg("ajuda", style{}))
+	case scrMosaico:
+		left = append(left, sg("threads", style{}))
+	case scrThread:
+		n := 0
+		for _, t := range m.threads {
+			if t.ID == m.threadID {
+				n = t.Number
+			}
+		}
+		left = append(left, sg(fmt.Sprintf("threads › [%d] %s", n, m.threadID), style{}))
+	default:
+		left = append(left, sg(homeShort(m.opts.Project), style{}))
+		if meta.Branch != "" {
+			left = append(left, sg("  ", style{}), sg(meta.Branch, fg(palette.folha)))
+		}
+	}
+	if m.opts.Gate != nil {
+		mode := m.opts.Gate.Mode()
+		st := bold(palette.ouro)
+		if mode == permission.Ask {
+			st = fg(palette.apagado)
+		}
+		left = append(left, sg("  ", style{}), sg("modo "+mode.String(), st))
+	}
+	var right []seg
+	if m.screen == scrThread {
+		for _, t := range m.threads {
+			if t.ID == m.threadID {
+				right = []seg{dim(fmt.Sprintf("%s · %s · %s", elapsed(t), formatBytes(uint64(t.Stats.HistoryBytes)), homeShort(t.Root)))}
+			}
+		}
+	} else {
+		ctxPct := 0
+		if c := m.opts.Runtime.CompactTokens(); c > 0 {
+			ctxPct = int(stats.ContextTokens * 100 / int64(c))
+		}
+		right = []seg{dim(fmt.Sprintf("%s · contexto %d%% · cache %d%%", meta.Model, ctxPct, cacheRate(stats)))}
+	}
+	right = append(right, sg("  ", style{}))
+	return []string{lineRight(w, base, left, right), halfBottom(w, palette.s1, palette.chao)}
+}
+
+// viewField is the field where the user writes: up to six rows, then it
+// scrolls inside.
+func (m *Model) viewField() []string {
+	w := m.w
+	inner := w - 4 - 4 - 2
+	rows := m.ed.layout(inner)
+	cur := m.ed.cursorRow(rows)
+	start := 0
+	if len(rows) > fieldMax {
+		start = min(max(cur-fieldMax+1, 0), len(rows)-fieldMax)
+	}
+	focus := !(m.screen == scrMemoria && !m.mem.editing)
+	var out []row
+	for i := start; i < min(start+fieldMax, len(rows)); i++ {
+		prefix := sg("  ", style{})
+		if i == 0 {
+			prefix = sg(gField+" ", fg(palette.ouro))
+		}
+		segs := m.ed.rowSegs(rows[i], focus)
+		if m.ed.Empty() {
+			hint := "Escreva ao Mister" + gMore
+			switch {
+			case m.screen == scrThread:
+				hint = "Escreva ao Mister" + gMore + " (o host repassa às threads)"
+			case m.mem.editing && m.screen == scrMemoria:
+				hint = "texto da nota · enter salva · esc cancela"
+			}
+			caret := sg(" ", style{bg: palette.ouro})
+			if plain || !focus {
+				caret = sg("", style{})
+			}
+			segs = []seg{caret, dim(hint)}
+		}
+		var right []seg
+		if i == start && m.ed.searching {
+			right = []seg{dim("busca no histórico · ctrl+r de novo")}
+		}
+		out = append(out, row{left: append([]seg{prefix}, segs...), right: right})
+	}
+	return blockRows(w, 2, 2, palette.s2, palette.chao, out)
+}
+
+// viewWorkLine shows that the host works, or a notice for a few seconds.
+func (m *Model) viewWorkLine() string {
+	w := m.w
+	base := style{bg: palette.chao}
+	if m.flash != "" && time.Now().Before(m.flashUntil) {
+		return line(w, base, sg("  ", style{}), sg(m.flash, fg(palette.texto)))
+	}
+	if m.perm != nil {
+		return line(w, base, sg("  ", style{}), sg(gMemory, fg(palette.ouro)), dim(fmt.Sprintf(" parado esperando permissão · %s · as outras threads seguem", time.Since(m.perm.at).Round(time.Second))))
+	}
+	if m.working {
+		return line(w, base, sg("  ", style{}), sg(working(m.tick), fg(palette.ouro)), dim(fmt.Sprintf(" trabalhando · %s · ", time.Since(m.turnStart).Round(time.Second))), key("esc"), dim(" para parar"))
+	}
+	return ""
+}
+
+// viewFooter shows the keys that work now and the threads.
+func (m *Model) viewFooter() string {
+	w := m.w
+	var left []seg
+	sp := func(s string) seg { return dim(s) }
+	switch {
+	case m.perm != nil:
+		left = []seg{key("enter"), sp(" aprova   "), key("esc"), sp(" nega   ")}
+		if !m.ed.Empty() {
+			left = []seg{sp("com texto no campo, "), key("enter"), sp(" envia a mensagem e o pedido continua esperando")}
+		}
+	case m.drawer.open:
+		left = []seg{key("↑↓"), sp(" escolher   "), key("tab"), sp(" completar   "), key("enter"), sp(" executar   "), key("esc"), sp(" fecha")}
+	case m.screen == scrMosaico:
+		left = []seg{key("x"), sp(" parar esta   "), key("X"), sp(" parar todas   "), key("r"), sp(" de novo   "), key("esc"), sp(" volta")}
+	case m.screen == scrThread:
+		left = []seg{key("←→"), sp(" vizinha   "), key("x"), sp(" parar   "), key("r"), sp(" de novo   "), key("esc"), sp(" volta ao mosaico")}
+	case m.screen == scrMemoria:
+		left = []seg{key("↑↓"), sp(" escolher   "), key("tab"), sp(" filtro   "), key("ctrl+n"), sp(" nova   "), key("esc"), sp(" volta")}
+	case m.screen == scrAjuda:
+		left = []seg{key("?"), sp(" ou "), key("esc"), sp(" fecha")}
+	default:
+		left = []seg{key("/"), sp(" comandos   "), key("@"), sp(" arquivo   "), key("#"), sp(" lembrar   "), key("!"), sp(" terminal   "), key("?"), sp(" ajuda")}
+	}
+	running, queued := 0, 0
+	for _, t := range m.threads {
+		switch t.Status {
+		case agent.StatusRunning, agent.StatusWaiting:
+			running++
+		case agent.StatusQueued:
+			queued++
+		}
+	}
+	right := []seg{dim(fmt.Sprintf("threads %d de %d", running, m.opts.Runtime.MaxThreads()))}
+	if queued > 0 {
+		right = append(right, dim(fmt.Sprintf(" · fila %d", queued)))
+	}
+	right = append(right, dim(" · "), key("ctrl+t"), sg("  ", style{}))
+	return lineRight(w, style{bg: palette.chao}, append([]seg{sg("  ", style{})}, left...), right)
+}
+
+// viewConversation draws an agent's conversation, from its end unless the
+// user scrolled up.
+func (m *Model) viewConversation(id string, height int) []string {
+	w := m.w
+	c := m.conv(id)
+	var all []string
+	all = append(all, blank(w))
+	for i, e := range c.entries {
+		if i > 0 {
+			all = append(all, blank(w))
+		}
+		all = append(all, e.render(w, m.expanded, m.tick)...)
+	}
+	if id != agent.HostID {
+		all = append(all, blank(w))
+		all = append(all, m.threadStrip())
+	}
+	maxScroll := max(len(all)-height, 0)
+	m.scroll = min(m.scroll, maxScroll)
+	end := len(all) - m.scroll
+	start := max(end-height, 0)
+	view := all[start:end]
+	if len(view) < height {
+		// Short conversations stay at the top.
+		return fit(view, height, w)
+	}
+	return view
+}
+
+// threadStrip is the strip of threads above the field in an open thread.
+func (m *Model) threadStrip() string {
+	segs := []seg{sg("  ", style{})}
+	for _, t := range m.threads {
+		glyph := gWorking
+		switch stateOf(t) {
+		case cardQueued, cardWaiting:
+			glyph = gMemory
+		case cardDone:
+			glyph = gDone
+		case cardFailed:
+			glyph = gFail
+		}
+		if t.ID == m.threadID {
+			segs = append(segs, label(fmt.Sprintf("%d %s %s", t.Number, glyph, t.ID), palette.ouro))
+		} else {
+			color := palette.texto
+			switch stateOf(t) {
+			case cardDone:
+				color = palette.folha
+			case cardFailed:
+				color = palette.coral
+			case cardRunning:
+				color = palette.ceu
+			}
+			segs = append(segs, tag(fmt.Sprintf("%d %s", t.Number, glyph), color, palette.s1))
+		}
+		segs = append(segs, sg(" ", style{}))
+	}
+	return line(m.w, style{bg: palette.chao}, segs...)
+}
+
+// viewDrawer draws the drawer above the field.
+func (m *Model) viewDrawer() []string {
+	w := m.w
+	d := &m.drawer
+	var rows []row
+	switch d.kind {
+	case drawerCommands:
+		rows = append(rows, row{left: []seg{sg("Gaveta de comandos", bold(palette.ouro))}, right: []seg{sg(fmt.Sprintf("%d comandos · digite para filtrar", d.total), fg(palette.apagadoS3))}})
+		if len(d.recent) > 0 {
+			recent := []seg{sg("recentes", fg(palette.apagadoS3))}
+			for _, r := range d.recent {
+				recent = append(recent, sg("  ", style{}), tag(r, palette.texto, palette.s1))
+			}
+			rows = append(rows, row{left: recent})
+		}
+		rows = append(rows, m.drawerItems(w)...)
+	case drawerFiles:
+		rows = append(rows, row{left: []seg{sg("Arquivos", bold(palette.ouro))}, right: []seg{sg(fmt.Sprintf("%d encontrados", d.total), fg(palette.apagadoS3))}})
+		rows = append(rows, m.drawerItems(w)...)
+	case drawerSessions:
+		rows = append(rows, row{left: []seg{sg("Conversas anteriores", bold(palette.ouro))}, right: []seg{sg("enter retoma", fg(palette.apagadoS3))}})
+		rows = append(rows, m.drawerItems(w)...)
+	}
+	if len(d.items) == 0 {
+		rows = append(rows, row{left: []seg{sg("nada com esse nome", fg(palette.apagadoS3))}})
+	}
+	return blockRows(w, 2, 2, palette.s3, palette.chao, rows)
+}
+
+func (m *Model) drawerItems(w int) []row {
+	d := &m.drawer
+	inner := w - 8
+	cols := 1
+	if d.kind == drawerCommands && w >= 100 {
+		cols = 2
+	}
+	maxRows := 8
+	n := len(d.items)
+	perCol := (n + cols - 1) / cols
+	if cols == 1 {
+		perCol = n
+	}
+	start := 0
+	if perCol > maxRows {
+		perCol = min(perCol, maxRows)
+		if cols == 1 {
+			start = min(max(d.sel-maxRows+1, 0), n-maxRows)
+		}
+	}
+	colW := (inner - 4*(cols-1)) / cols
+	var rows []row
+	for r := 0; r < perCol; r++ {
+		var segs []seg
+		for c := 0; c < cols; c++ {
+			i := start + r + c*((n+cols-1)/cols)
+			if cols == 1 {
+				i = start + r
+			}
+			if c > 0 {
+				segs = append(segs, sg("    ", style{}))
+			}
+			if i >= n {
+				segs = append(segs, sg(strings.Repeat(" ", colW), style{}))
+				continue
+			}
+			segs = append(segs, m.drawerItem(d.items[i], colW, i == d.sel)...)
+		}
+		rows = append(rows, row{left: segs})
+	}
+	return rows
+}
+
+func (m *Model) drawerItem(it item, width int, chosen bool) []seg {
+	nameW := 13
+	if m.drawer.kind != drawerCommands {
+		nameW = min(max(width/2, 20), width)
+	}
+	name := " " + clip(it.name, nameW-1)
+	name += strings.Repeat(" ", max(nameW-textWidth(name), 0))
+	short := ""
+	if it.shortcut != "" {
+		short = "  " + it.shortcut + " "
+	}
+	descW := max(width-nameW-textWidth(short), 0)
+	desc := clip(it.desc, descW)
+	desc += strings.Repeat(" ", max(descW-textWidth(desc), 0))
+	if chosen {
+		st := style{fg: palette.chao, bg: palette.ouro}
+		b := st
+		b.bold = true
+		return []seg{sg(name, b), sg(desc, st), sg(short, b)}
+	}
+	return []seg{sg(name, style{bold: true}), sg(desc, fg(palette.apagadoS3)), sg(short, fg(palette.apagadoS3))}
+}
+
+// viewPerm draws the permission card: a block of the light green, rising
+// above the field.
+func (m *Model) viewPerm() []string {
+	w := m.w
+	c := m.perm
+	inner := w - 8
+	who := "host"
+	if c.req.AgentID != "" && c.req.AgentID != agent.HostID {
+		who = c.req.AgentID
+		for _, t := range m.threads {
+			if t.ID == c.req.AgentID {
+				who = fmt.Sprintf("thread %d · %s", t.Number, t.ID)
+			}
+		}
+	}
+	total := 1 + len(m.perms)
+	if g := m.opts.Gate; g != nil {
+		total = max(total, g.Waiting())
+	}
+	dark := func(text string) seg {
+		if plain {
+			return seg{text: "[" + strings.TrimSpace(text) + "]"}
+		}
+		return seg{text: text, st: style{fg: palette.folha, bg: palette.chao, bold: true}}
+	}
+	ink := style{fg: palette.chao}
+	rule := "regra: " + c.req.Rule
+	if c.req.Rule == "" {
+		rule = "modo permissão"
+	}
+	rows := []row{
+		{left: []seg{dark(" pedido de permissão "), sg("  "+rule, ink)}, right: []seg{sg(who+" · ", ink), sg(fmt.Sprintf("1 de %d", total), style{fg: palette.chao, bold: true})}},
+		{},
+		{left: []seg{sg(whatItDoes(c.req), ink)}},
+	}
+	target := c.req.Target
+	if c.expanded {
+		for _, l := range strings.Split(target, "\n") {
+			for _, r := range wrapSegs([]seg{sg(l, style{})}, inner-2) {
+				text := ""
+				for _, s := range r {
+					text += s.text
+				}
+				rows = append(rows, row{left: []seg{dark(" " + text + " ")}})
+			}
+		}
+	} else {
+		rows = append(rows, row{left: []seg{dark(" " + clip(oneLine(target), inner-2) + " ")}})
+	}
+	rows = append(rows, row{})
+	rows = append(rows, row{left: []seg{sg("Por que parou: "+c.req.Reason+".", ink)}})
+	if len(m.perms) > 0 {
+		next := m.perms[0].req
+		rows = append(rows, row{left: []seg{sg("Depois deste: ", ink), sg(clip(next.AgentID+" quer "+oneLine(next.Target), inner-16), style{fg: palette.chao, bold: true})}})
+	}
+	rows = append(rows, row{})
+	rows = append(rows, row{left: []seg{dark(" enter "), sg(" aprova e roda    ", ink), dark(" esc "), sg(" nega    ", ink), dark(" ctrl+o "), sg(" comando inteiro", ink)}})
+	return blockRows(w, 2, 2, palette.folha, palette.chao, rows)
+}
+
+func whatItDoes(req permission.Request) string {
+	switch req.Tool {
+	case "rodar_comando", "rodar_pesado":
+		return "O Mister quer rodar no terminal:"
+	case "escrever_arquivo":
+		return "O Mister quer escrever o arquivo:"
+	case "editar_arquivo":
+		return "O Mister quer editar o arquivo:"
+	case "excluir_arquivo":
+		return "O Mister quer apagar o arquivo:"
+	}
+	return "O Mister quer usar " + req.Tool + ":"
+}
+
+// viewStart is the screen before the first message.
+func (m *Model) viewStart(height int) []string {
+	w := m.w
+	var out []string
+	out = append(out, blank(w))
+	if m.opts.Banner != nil && height >= 18 {
+		art := m.opts.Banner(min(w-8, 72), 8)
+		inner := w - 4
+		bg := style{fg: palette.texto, bg: palette.s1}.sgr()
+		lines := []string{"  " + halfTop(inner, palette.s1, palette.chao)}
+		for _, a := range art {
+			aw := textWidth(a)
+			left := max((inner-aw)/2, 0)
+			lines = append(lines, "  "+bg+strings.Repeat(" ", left)+a+bg+strings.Repeat(" ", max(inner-left-aw, 0))+resetIf())
+		}
+		lines = append(lines, "  "+halfBottom(inner, palette.s1, palette.chao))
+		ground := style{bg: palette.chao}.sgr()
+		for _, l := range lines {
+			out = append(out, ground+l+ground+"  "+resetIf())
+		}
+		out = append(out, blank(w))
+	}
+	center := func(segs ...seg) string {
+		sw := segsWidth(segs)
+		return line(w, style{bg: palette.chao}, append([]seg{sg(strings.Repeat(" ", max((w-sw)/2, 0)), style{})}, segs...)...)
+	}
+	out = append(out, center(sg("Mister está pronto em ", style{}), sg(homeShort(m.opts.Project), bold(palette.ouro))))
+	used, limit := memoryUse()
+	notes := 0
+	if m.opts.Memory != nil {
+		if list, err := m.opts.Memory.List(); err == nil {
+			notes = len(list)
+		}
+	}
+	free := m.opts.Runtime.MaxThreads() - m.runningThreads()
+	ceiling := "sem teto de memória"
+	if limit > 0 {
+		ceiling = "teto de memória " + formatBytes(limit)
+	}
+	_ = used
+	out = append(out, center(dim(fmt.Sprintf("%d memórias · %d vagas livres · %s", notes, free, ceiling))))
+	out = append(out, blank(w))
+
+	colW := (w - 4 - 2) / 2
+	start := []row{
+		{left: []seg{sg("Para começar", bold(palette.ouro))}},
+		{left: []seg{key("/"), dim("  comandos")}},
+		{left: []seg{key("@"), dim("  citar um arquivo")}},
+		{left: []seg{key("#"), dim("  gravar uma memória")}},
+		{left: []seg{key("ctrl+t"), dim("  threads")}},
+		{left: []seg{key("?"), dim("  todas as teclas")}},
+	}
+	recent := []row{{left: []seg{sg("Conversas recentes", bold(palette.ouro))}, right: []seg{key("/retomar")}}}
+	if m.opts.Sessions != nil {
+		if sessions, err := m.opts.Sessions(); err == nil {
+			n := 0
+			for _, s := range sessions {
+				if s.ID == m.opts.SessionID {
+					continue
+				}
+				recent = append(recent, row{left: []seg{sg(s.ID, style{})}, right: []seg{dim(s.Updated.Local().Format("02/01 15:04"))}})
+				n++
+				if n == 3 {
+					break
+				}
+			}
+		}
+	}
+	for len(recent) < len(start) {
+		recent = append(recent, row{})
+	}
+	a := blockRows(colW, 0, 2, palette.s1, palette.chao, start)
+	b := blockRows(colW, 0, 2, palette.s1, palette.chao, recent)
+	gap := line(2, style{bg: palette.chao})
+	for i := range a {
+		out = append(out, gap+a[i]+gap+b[i]+line(w-4-2*colW, style{bg: palette.chao}))
+	}
+	return fit(out, height, w)
+}
+
+// helpGroups are the keys of the help screen.
+var helpGroups = []struct {
+	title string
+	keys  [][2]string
+}{
+	{"Conversa", [][2]string{
+		{"enter", "envia"}, {"shift+enter · ctrl+j", "nova linha (ou \\ e enter)"}, {"esc", "para o host; de novo, as threads"},
+		{"esc esc", "volta à mensagem anterior"}, {"↑ ↓", "histórico do que foi escrito"}, {"ctrl+r", "busca no histórico"},
+		{"pgup pgdn · end", "rola a conversa · volta ao fim"}, {"ctrl+o", "abre os cartões de ferramentas"},
+		{"ctrl+c", "limpa o campo; de novo, sai"}, {"ctrl+d", "sai (campo vazio)"}, {"ctrl+l", "redesenha a tela"},
+	}},
+	{"No começo da linha", [][2]string{
+		{"/", "gaveta de comandos"}, {"@", "citar um arquivo"}, {"#", "gravar uma memória"}, {"!", "rodar no terminal"}, {"?", "esta ajuda"},
+	}},
+	{"Threads", [][2]string{
+		{"ctrl+t", "abre ou fecha o mosaico"}, {"← ↑ ↓ →", "anda entre os cartões"}, {"espaço", "espia a saída"},
+		{"enter", "abre a thread"}, {"alt+1 … alt+0", "abre a thread 1 a 10"}, {"x · X", "para esta · para todas"}, {"r", "tenta de novo a que caiu"},
+	}},
+	{"Memória", [][2]string{
+		{"/memoria", "abre a tela de memória"}, {"tab", "troca o filtro"}, {"e · d", "editar · apagar"}, {"ctrl+n", "nova memória"},
+	}},
+	{"Modo", [][2]string{
+		{"shift+tab", "automático ↔ permissão"}, {"enter · esc", "aprova · nega um pedido de permissão"},
+	}},
+}
+
+func (m *Model) viewHelp(height int) []string {
+	w := m.w
+	colW := (w - 4 - 2) / 2
+	keyW := 22
+	build := func(groups []int) []row {
+		var rows []row
+		for gi, g := range groups {
+			if gi > 0 {
+				rows = append(rows, row{})
+			}
+			grp := helpGroups[g]
+			rows = append(rows, row{left: []seg{sg(grp.title, bold(palette.ouro))}})
+			for _, k := range grp.keys {
+				name := clip(k[0], keyW)
+				rows = append(rows, row{left: []seg{key(name), sg(strings.Repeat(" ", keyW-textWidth(name)), style{}), dim(clip(k[1], colW-keyW-6))}})
+			}
+		}
+		return rows
+	}
+	left := build([]int{0, 1})
+	right := build([]int{2, 3, 4})
+	for len(left) < len(right) {
+		left = append(left, row{})
+	}
+	for len(right) < len(left) {
+		right = append(right, row{})
+	}
+	a := blockRows(colW, 0, 2, palette.s1, palette.chao, left)
+	b := blockRows(colW, 0, 2, palette.s1, palette.chao, right)
+	out := []string{blank(w)}
+	gap := line(2, style{bg: palette.chao})
+	for i := range a {
+		out = append(out, gap+a[i]+gap+b[i]+line(w-4-2*colW, style{bg: palette.chao}))
+	}
+	return fit(out, height, w)
+}

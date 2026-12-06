@@ -188,6 +188,37 @@ func (c *Canvas) Frame(mode ColorMode) string {
 	return b.String()
 }
 
+// Lines returns the canvas as one string per row, with foreground colors
+// only, so it can be drawn over a background of someone else's.
+func (c *Canvas) Lines(mode ColorMode) []string {
+	lines := make([]string, c.rows)
+	for row := range c.rows {
+		var b strings.Builder
+		current := -1
+		for col := range c.cols {
+			at := c.cells[row*c.cols+col]
+			if at.kind == empty {
+				b.WriteByte(' ')
+				continue
+			}
+			ch, shade := at.ch, c.fog(at.depth)
+			if at.kind == surface {
+				ch = c.surfaceChar(col, row)
+				shade *= 0.3 + 0.7*at.light
+			}
+			if mode != NoColor {
+				current = writeColor(&b, at.color.scale(shade), mode, current)
+			}
+			b.WriteRune(ch)
+		}
+		if current >= 0 {
+			b.WriteString("\x1b[39m")
+		}
+		lines[row] = b.String()
+	}
+	return lines
+}
+
 // writeColor changes the color of the text when it is not the current one, and
 // returns the one in use.
 func writeColor(b *strings.Builder, color Color, mode ColorMode, current int) int {

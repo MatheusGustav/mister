@@ -1,0 +1,563 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"runtime/debug"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/MatheusGustav/mister/internal/agent"
+	"github.com/MatheusGustav/mister/internal/memory"
+	"github.com/MatheusGustav/mister/internal/permission"
+)
+
+// Options are what the interface needs from the chat.
+type Options struct {
+	Runtime *agent.Runtime
+	Memory  *memory.Store
+	Gate    *permission.Gate
+	Bridge  *Bridge
+	// Project is the folder of the session; SessionID names it.
+	Project   string
+	SessionID string
+	// Resumed says the session came back from disk.
+	Resumed bool
+	// Banner draws the art of the start screen in cols×rows, one string per
+	// row, colored with foreground codes only.
+	Banner func(cols, rows int) []string
+	// Roles are the names of the roles there are, for /papel.
+	Roles []string
+	// Sessions lists the saved sessions of the project, newest first.
+	Sessions func() ([]agent.SessionMeta, error)
+	// ConfigFile is where the settings are, for /config.
+	ConfigFile string
+}
+
+// Result says what the chat does after the interface closes.
+type Result struct {
+	// Action is "" to leave, "limpar" for a new session, "retomar" to open
+	// Session.
+	Action  string
+	Session string
+}
+
+type screen int
+
+const (
+	scrConversa screen = iota
+	scrMosaico
+	scrThread
+	scrMemoria
+	scrAjuda
+)
+
+// Model is the whole interface.
+type Model struct {
+	opts   Options
+	ctx    context.Context
+	result Result
+
+	w, h int
+	tick int
+
+	ed     *editor
+	screen screen
+	// started turns off the start screen: the first message was sent.
+	started bool
+
+	convs map[string]*conversation
+
+	// The host's turn.
+	working    bool
+	turnStart  time.Time
+	cancelTurn context.CancelFunc
+
+	// scroll is how many rows the conversation is scrolled up from its end.
+	scroll   int
+	expanded bool
+
+	drawer drawer
+
+	mosaicSel  int
+	peek       bool
+	threadID   string
+	confirmAll bool
+
+	mem memScreen
+
+	perm  *permCard
+	perms []*permCard
+
+	flash      string
+	flashUntil time.Time
+	escAt      time.Time
+	ctrlCAt    time.Time
+
+	threads  []agent.ThreadInfo
+	activity map[string]*activity
+
+	// shellNotes are the ! commands run since the last message, handed to
+	// the host with the next one.
+	shellNotes []string
+	lastSent   string
+	quitting   bool
+}
+
+type activity struct {
+	buckets [12]int
+	current int
+}
+
+func newModel(ctx context.Context, opts Options) *Model {
+	m := &Model{
+		opts:     opts,
+		ctx:      ctx,
+		ed:       newEditor(),
+		convs:    map[string]*conversation{},
+		activity: map[string]*activity{},
+	}
+	m.started = opts.Resumed
+	m.mem.search = newEditor()
+	m.refreshThreads()
+	return m
+}
+
+func (m *Model) conv(id string) *conversation {
+	c, ok := m.convs[id]
+	if !ok {
+		c = &conversation{}
+		m.convs[id] = c
+	}
+	return c
+}
+
+func (m *Model) Init() tea.Cmd {
+	return tea.Batch(tickCmd(), tea.RequestWindowSize)
+}
+
+func tickCmd() tea.Cmd {
+	return tea.Tick(500*time.Millisecond, func(t time.Time) tea.Msg { return tickMsg(t) })
+}
+
+func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.w, m.h = msg.Width, msg.Height
+		return m, nil
+	case tickMsg:
+		m.tick++
+		if m.tick%2 == 0 {
+			m.refreshThreads()
+		}
+		if m.tick%10 == 0 {
+			m.shiftActivity()
+		}
+		return m, tickCmd()
+	case tea.KeyPressMsg:
+		return m.key(msg)
+	case tea.PasteMsg:
+		m.paste(msg.Content)
+		return m, nil
+	case textMsg:
+		m.conv(msg.agent).text(m.who(msg.agent), msg.delta)
+		m.bump(msg.agent, len(msg.delta))
+		return m, nil
+	case toolCallMsg:
+		m.conv(msg.agent).toolCall(msg.call, msg.at, m.rootOf(msg.agent))
+		m.bump(msg.agent, 40)
+		return m, nil
+	case toolResultMsg:
+		run := m.conv(msg.agent).toolResult(msg.call, msg.res, msg.at)
+		if run != nil && run.name == "anotar_memoria" && run.state == toolOK {
+			in := run.in()
+			m.conv(msg.agent).add(&entry{kind: eSaved, at: msg.at, text: in.Titulo + ": " + in.Conteudo})
+		}
+		if run != nil && run.name == "delegar" && run.state == toolOK {
+			m.refreshThreads()
+		}
+		m.bump(msg.agent, len(msg.res.Content)/4)
+		return m, nil
+	case noticeMsg:
+		m.notice(msg.agent, msg.text)
+		return m, nil
+	case recallMsg:
+		m.recall(msg.agent, msg.names)
+		if m.mem.used == nil {
+			m.mem.used = map[string]bool{}
+		}
+		for _, n := range msg.names {
+			m.mem.used[n] = true
+		}
+		return m, nil
+	case permAskMsg:
+		card := &permCard{req: msg.req, reply: msg.reply, at: time.Now()}
+		if m.perm == nil {
+			m.perm = card
+		} else {
+			m.perms = append(m.perms, card)
+		}
+		return m, nil
+	case permGoneMsg:
+		m.dropPerm(msg.reply)
+		return m, nil
+	case turnDoneMsg:
+		m.endTurn(msg.err)
+		return m, nil
+	case shellDoneMsg:
+		m.shellDone(msg)
+		return m, nil
+	case memSearchMsg:
+		m.memSearched(msg)
+		return m, nil
+	}
+	return m, nil
+}
+
+// who labels the answers of an agent.
+func (m *Model) who(id string) string {
+	if id == agent.HostID {
+		return "mister"
+	}
+	for _, t := range m.threads {
+		if t.ID == id {
+			return fmt.Sprintf("thread %d", t.Number)
+		}
+	}
+	return id
+}
+
+func (m *Model) rootOf(id string) string {
+	if id == agent.HostID {
+		return m.opts.Project
+	}
+	for _, t := range m.threads {
+		if t.ID == id {
+			return t.Root
+		}
+	}
+	return m.opts.Project
+}
+
+func (m *Model) refreshThreads() {
+	if m.opts.Runtime == nil {
+		return
+	}
+	m.threads = m.opts.Runtime.Threads()
+	for _, t := range m.threads {
+		c := m.conv(t.ID)
+		if len(c.entries) == 0 && t.Task != "" {
+			c.add(&entry{kind: eTask, at: t.Since, text: t.Task})
+		}
+	}
+	if m.mosaicSel >= len(m.threads) {
+		m.mosaicSel = max(len(m.threads)-1, 0)
+	}
+}
+
+func (m *Model) bump(id string, n int) {
+	a, ok := m.activity[id]
+	if !ok {
+		a = &activity{}
+		m.activity[id] = a
+	}
+	a.current += n
+}
+
+// shiftActivity closes a 5-second slice of the activity graphs.
+func (m *Model) shiftActivity() {
+	for _, a := range m.activity {
+		copy(a.buckets[:], a.buckets[1:])
+		a.buckets[len(a.buckets)-1] = a.current
+		a.current = 0
+	}
+}
+
+func (m *Model) setFlash(text string, d time.Duration) {
+	m.flash = text
+	m.flashUntil = time.Now().Add(d)
+}
+
+// notice handles what the agents report: a thread that ends, a question.
+func (m *Model) notice(id, text string) {
+	if id != agent.HostID && strings.HasPrefix(text, "thread ") {
+		m.refreshThreads()
+		n := 0
+		for _, t := range m.threads {
+			if t.ID == id {
+				n = t.Number
+			}
+		}
+		status := strings.TrimPrefix(text, "thread ")
+		glyph := gDone
+		switch status {
+		case agent.StatusFailed:
+			glyph = gFail
+		case agent.StatusInterrupted:
+			glyph = gFail
+		}
+		if !(m.screen == scrThread && m.threadID == id) {
+			hint := ""
+			if n >= 1 && n <= 10 {
+				hint = fmt.Sprintf(" · alt+%d abre", n%10)
+			}
+			m.setFlash(fmt.Sprintf("%s %s %s%s", glyph, id, status, hint), 5*time.Second)
+		}
+		m.conv(id).endText()
+		return
+	}
+	if id != agent.HostID && strings.Contains(text, "pergunta ao host") {
+		m.refreshThreads()
+		m.setFlash(gMemory+" "+id+" parou com uma pergunta ao host", 5*time.Second)
+		return
+	}
+	m.conv(id).add(&entry{kind: eNotice, at: time.Now(), text: text})
+}
+
+// recall puts the memory lines in the conversation.
+func (m *Model) recall(id string, names []string) {
+	var notes []recallNote
+	for _, name := range names {
+		if m.opts.Memory == nil {
+			break
+		}
+		body, err := m.opts.Memory.Read(name)
+		if err != nil {
+			notes = append(notes, recallNote{text: name, isPast: true})
+			continue
+		}
+		meta, _ := m.opts.Memory.Meta(name)
+		notes = append(notes, recallNote{text: firstFact(body), written: meta.Created})
+	}
+	if len(notes) == 0 {
+		return
+	}
+	m.conv(id).add(&entry{kind: eRecall, at: time.Now(), notes: notes})
+}
+
+// firstFact is the first line of a note that is not its title.
+func firstFact(body string) string {
+	for _, l := range strings.Split(body, "\n") {
+		l = strings.TrimSpace(l)
+		if l == "" || strings.HasPrefix(l, "# ") {
+			continue
+		}
+		return strings.TrimLeft(l, "-*• ")
+	}
+	return strings.TrimPrefix(strings.SplitN(body, "\n", 2)[0], "# ")
+}
+
+// send hands the field's text to the host, or runs what it asks for.
+func (m *Model) send() tea.Cmd {
+	text := strings.TrimSpace(m.ed.Value())
+	if text == "" {
+		return nil
+	}
+	m.ed.Remember(m.ed.Value())
+	m.ed.Reset()
+	m.drawer.close()
+	switch {
+	case strings.HasPrefix(text, "/"):
+		return m.command(text)
+	case strings.HasPrefix(text, "#"):
+		m.remember(strings.TrimSpace(strings.TrimPrefix(text, "#")))
+		return nil
+	case strings.HasPrefix(text, "!"):
+		return m.shell(strings.TrimSpace(strings.TrimPrefix(text, "!")))
+	}
+	return m.ask(text)
+}
+
+// ask starts a turn of the host.
+func (m *Model) ask(text string) tea.Cmd {
+	if m.working {
+		m.setFlash("o Mister ainda está trabalhando; esc para parar", 3*time.Second)
+		m.ed.Set(text)
+		return nil
+	}
+	m.started = true
+	m.screen = scrConversa
+	m.scroll = 0
+	m.lastSent = text
+	host := m.conv(agent.HostID)
+	host.add(&entry{kind: eUser, at: time.Now(), text: text})
+	input := text
+	if len(m.shellNotes) > 0 {
+		input = strings.Join(m.shellNotes, "\n\n") + "\n\n" + text
+		m.shellNotes = nil
+	}
+	ctx, cancel := context.WithCancel(m.ctx)
+	m.working, m.turnStart, m.cancelTurn = true, time.Now(), cancel
+	rt := m.opts.Runtime
+	return func() tea.Msg {
+		_, err := rt.Send(ctx, input)
+		return turnDoneMsg{err: err}
+	}
+}
+
+func (m *Model) endTurn(err error) {
+	host := m.conv(agent.HostID)
+	host.endText()
+	host.stopRunning()
+	if m.cancelTurn != nil {
+		m.cancelTurn()
+	}
+	m.working, m.cancelTurn = false, nil
+	switch {
+	case err == nil:
+	case errors.Is(err, context.Canceled):
+		host.add(&entry{kind: eNotice, at: time.Now(), text: "interrompido"})
+	default:
+		host.add(&entry{kind: eError, at: time.Now(), text: "erro: " + err.Error()})
+	}
+}
+
+// stopHost cancels the host's turn.
+func (m *Model) stopHost() {
+	if m.cancelTurn != nil {
+		m.cancelTurn()
+	}
+}
+
+// remember writes a note the user dictated with # or /lembrar.
+func (m *Model) remember(text string) {
+	if text == "" {
+		m.setFlash("escreva o que lembrar depois do #", 3*time.Second)
+		return
+	}
+	if m.opts.Memory == nil {
+		m.setFlash("a memória não está disponível", 3*time.Second)
+		return
+	}
+	title := noteTitleFrom(text)
+	name, err := m.opts.Memory.WriteAs(title, text, memory.AuthorUser)
+	if err != nil {
+		m.conv(agent.HostID).add(&entry{kind: eError, at: time.Now(), text: "não gravei: " + err.Error()})
+		return
+	}
+	m.conv(agent.HostID).add(&entry{kind: eSaved, at: time.Now(), text: text})
+	m.setFlash(gSaved+" gravado na nota "+name, 3*time.Second)
+}
+
+// noteTitleFrom makes a title of the first words of a fact.
+func noteTitleFrom(text string) string {
+	words := strings.Fields(strings.SplitN(text, "\n", 2)[0])
+	if len(words) > 6 {
+		words = words[:6]
+	}
+	return strings.Trim(strings.Join(words, " "), ".,;:!?")
+}
+
+// shell runs a ! command in the project, as the user, without asking.
+func (m *Model) shell(command string) tea.Cmd {
+	if command == "" {
+		return nil
+	}
+	m.started = true
+	m.screen = scrConversa
+	host := m.conv(agent.HostID)
+	host.add(&entry{kind: eUser, at: time.Now(), text: "! " + command})
+	dir := m.opts.Project
+	ctx := m.ctx
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		start := time.Now()
+		cmd := exec.CommandContext(ctx, "bash", "-c", command)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		code := 0
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			code = exit.ExitCode()
+		} else if err != nil {
+			out = append(out, []byte("\n"+err.Error())...)
+			code = -1
+		}
+		return shellDoneMsg{command: command, output: string(out), code: code, took: time.Since(start)}
+	}
+}
+
+func (m *Model) shellDone(msg shellDoneMsg) {
+	host := m.conv(agent.HostID)
+	run := &toolRun{name: "rodar_comando", started: time.Now().Add(-msg.took), took: msg.took}
+	run.input = []byte(fmt.Sprintf(`{"comando":%q}`, msg.command))
+	run.result = fmt.Sprintf("[código %d, %s]\n%s", msg.code, formatTook(msg.took), msg.output)
+	run.state = toolOK
+	if msg.code != 0 {
+		run.state = toolFailed
+	}
+	host.add(&entry{kind: eTools, at: time.Now(), tools: []*toolRun{run}})
+	out := strings.TrimSpace(msg.output)
+	if len(out) > 4000 {
+		out = "…" + out[len(out)-4000:]
+	}
+	m.shellNotes = append(m.shellNotes, fmt.Sprintf("[o usuário rodou no terminal: %s → código %d]\n%s", msg.command, msg.code, out))
+}
+
+// paste puts pasted text in the field that has the focus.
+func (m *Model) paste(text string) {
+	if m.screen == scrMemoria && !m.mem.editing {
+		m.mem.search.Insert(strings.ReplaceAll(text, "\n", " "))
+		m.mem.refresh(m)
+		return
+	}
+	m.ed.Insert(text)
+	m.drawer.sync(m)
+}
+
+// quit leaves the interface.
+func (m *Model) quit() tea.Cmd {
+	m.quitting = true
+	m.stopHost()
+	for _, c := range append([]*permCard{m.perm}, m.perms...) {
+		if c != nil {
+			c.answer(false)
+		}
+	}
+	m.perm, m.perms = nil, nil
+	return tea.Quit
+}
+
+// homeShort writes a folder with ~ for the home.
+func homeShort(dir string) string {
+	if home, err := os.UserHomeDir(); err == nil {
+		if rel, err := filepath.Rel(home, dir); err == nil && !strings.HasPrefix(rel, "..") {
+			if rel == "." {
+				return "~"
+			}
+			return "~/" + rel
+		}
+	}
+	return dir
+}
+
+// memoryUse is what the process holds and its ceiling.
+func memoryUse() (used, limit uint64) {
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	used = ms.HeapInuse + ms.StackInuse
+	if l := debug.SetMemoryLimit(-1); l > 0 && l < 1<<62 {
+		limit = uint64(l)
+	}
+	return used, limit
+}
+
+func formatBytes(n uint64) string {
+	switch {
+	case n >= 1<<30:
+		return strings.Replace(fmt.Sprintf("%.1f GB", float64(n)/(1<<30)), ".", ",", 1)
+	case n >= 1<<20:
+		return fmt.Sprintf("%d MB", n>>20)
+	case n >= 1<<10:
+		return fmt.Sprintf("%d KB", n>>10)
+	}
+	return fmt.Sprintf("%d B", n)
+}

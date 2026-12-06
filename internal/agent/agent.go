@@ -58,6 +58,9 @@ type Hooks struct {
 	OnToolCall   func(agentID string, call tool.Call)
 	OnToolResult func(agentID string, call tool.Call, res tool.Result)
 	OnNotice     func(agentID, text string)
+	// OnRecall gets the names of the notes and past conversations the memory
+	// handed to an agent next to a message.
+	OnRecall func(agentID string, names []string)
 }
 
 // Settings is everything fixed about an agent for the whole session. System,
@@ -367,6 +370,9 @@ func (a *Agent) remember(ctx context.Context, text string) []provider.Block {
 	}
 	for _, name := range names {
 		a.delivered[name] = true
+	}
+	if a.hooks.OnRecall != nil && len(names) > 0 {
+		a.hooks.OnRecall(a.set.ID, append([]string(nil), names...))
 	}
 	return []provider.Block{{Type: provider.BlockText, Text: notes}}
 }
