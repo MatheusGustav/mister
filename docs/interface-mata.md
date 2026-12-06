@@ -190,8 +190,9 @@ Aceitar nomes sem acento e com acento (`/memoria` e `/memória`).
 - Barra: `memória`; à direita `128 memórias · 14 deste projeto`.
 - Campo de busca (`s2`) no topo, já com o foco. À direita: `busca por significado · 5 resultados`. A busca usa o embedding que o Mister já tem.
 - Filtros como etiquetas: `todas`, `deste projeto`, `usadas nesta conversa`, `gravadas hoje`. Tab troca.
-- Esquerda: lista (`s1`), 2 linhas por memória: o texto e a afinidade (só quando há busca); embaixo, em apagado, data, quem gravou (`você gravou com #` ou `o Mister gravou`) e quantas vezes foi usada. A escolhida fica em `s3`.
-- Direita (46 colunas, `s2`): a memória inteira, quando e onde foi gravada, por quem, uso, e as teclas `e editar · d apagar · enter usar agora`.
+- Esquerda: lista (`s1`), 2 linhas por memória: o texto e a afinidade (só quando há busca); embaixo, em apagado, data, `geral` ou `projeto`, quem gravou (`você gravou com #` ou `o Mister gravou`) e quantas vezes foi usada. A escolhida fica em `s3`.
+- A lista traz só as notas que aparecem nesta sessão: as gerais e as do projeto desta pasta (seção 15.1).
+- Direita (46 colunas, `s2`): a memória inteira, quando e onde foi gravada, se é geral ou do projeto, por quem, uso, e as teclas `e editar · d apagar · enter usar agora`.
 - Com menos de 100 colunas, o painel da direita vai para baixo da lista.
 - Apagar pede confirmação na própria linha: `apagar esta memória? s / n`.
 - Uma "memória" nesta tela é uma nota (um arquivo `.md` por assunto, como o Mister já guarda). Os dados de data, projeto, autor e uso vêm dos campos novos da seção 15.1. Nota antiga sem esses campos mostra só a data da última alteração do arquivo e esconde o resto.
@@ -302,10 +303,12 @@ criada: 2026-12-06T00:11:00-03:00
 atualizada: 2026-12-06T00:11:00-03:00
 projetos: [/home/matheus/dev/painel]
 autores: [mister, voce]
+escopo: projeto
 ---
 ```
 
 - `projetos` e `autores` são listas, porque uma nota recebe acréscimos de vários projetos e de você ou do Mister. `voce` quando a nota veio do `#` ou do `/lembrar`; `mister` quando veio de `anotar_memoria`.
+- `escopo` é `projeto` ou `geral`. A nota de projeto só aparece nas sessões abertas numa das pastas de `projetos` (na tela de memória, no `Recall`, no `buscar_memoria` e no aviso de nota parecida); a geral aparece em qualquer uma. Quem escolhe é o agente ao gravar: `anotar_memoria` grava do projeto, e com `geral: true` grava geral (fato da máquina, do ambiente ou do usuário); `reescrever_memoria` com `geral` troca o escopo. O `#` e o `/lembrar` gravam do projeto. Sessão sem pasta grava geral. Nota sem a linha `escopo` (todas as de antes) é geral. `buscar_memoria` com `todos_os_projetos` procura também nas notas dos outros projetos, marcadas com as pastas delas. Os nomes de arquivo continuam num espaço só: título que já é nota de projeto de outra pasta é recusado.
 - O cabeçalho sai do texto antes de calcular o embedding (antes de `Chunk`), para não poluir a busca.
 - O uso **não** vai na nota: gravar na nota muda a data de alteração e faria o índice recalcular o embedding a cada uso. Fica num arquivo à parte, `~/.mister/uso-memoria.json`, com `usos` e `ultimo_uso` por nota. Conta como uso a nota entrar por `Recall` ou ser lida por `buscar_memoria`.
 - "Usadas nesta conversa" vem da sessão: a sessão guarda a lista das notas que entraram nela.

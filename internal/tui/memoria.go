@@ -318,6 +318,14 @@ func whoWrote(meta memory.Meta) string {
 	return strings.Join(who, " · ")
 }
 
+// scopeLabel says whether the note shows in any project or only in its own.
+func scopeLabel(meta memory.Meta) string {
+	if meta.General() {
+		return "geral"
+	}
+	return "projeto"
+}
+
 func usesText(n int) string {
 	switch n {
 	case 0:
@@ -448,7 +456,7 @@ func (m *Model) memList(width int, s *memScreen) []string {
 		if first == "" {
 			first = n.Title
 		}
-		info := []string{shortDate(n.Meta.Created)}
+		info := []string{shortDate(n.Meta.Created), scopeLabel(n.Meta)}
 		if who := whoWrote(n.Meta); who != "" {
 			info = append(info, who)
 		}
@@ -487,6 +495,14 @@ func (m *Model) memDetail(width int, s *memScreen) []string {
 		}
 		rows = append(rows, row{left: []seg{dim(clip("em "+strings.Join(short, ", "), width-4))}})
 	}
+	scope := "geral: aparece em qualquer projeto"
+	if !n.Meta.General() {
+		scope = "do projeto: só aparece nas pastas acima"
+		if len(n.Meta.Projects) == 0 {
+			scope = "do projeto"
+		}
+	}
+	rows = append(rows, row{left: []seg{dim(clip(scope, width-4))}})
 	if who := whoWrote(n.Meta); who != "" {
 		rows = append(rows, row{left: []seg{dim(clip(who, width-4))}})
 	}

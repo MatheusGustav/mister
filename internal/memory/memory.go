@@ -94,6 +94,9 @@ type Note struct {
 	Name  string
 	Body  string
 	Score float64
+	// OtherProject has the folders of a note that does not show in the
+	// session, when a search across projects brings it.
+	OtherProject []string
 }
 
 var slugRe = regexp.MustCompile(`[a-z0-9]+`)
@@ -129,8 +132,16 @@ func (s *Store) Write(title, content string) (string, error) {
 }
 
 // WriteAs is Write for a given author: AuthorUser when the user writes the
-// note himself (# or /lembrar), AuthorMister for the agent.
+// note himself (# or /lembrar), AuthorMister for the agent. A new note is of
+// the session's project.
 func (s *Store) WriteAs(title, content, author string) (string, error) {
+	return s.WriteScoped(title, content, author, false)
+}
+
+// WriteScoped is WriteAs choosing the scope of a new note: general, or of the
+// session's project. A session with no project writes general notes. An
+// existing note keeps its scope; a note of another project is not touched.
+func (s *Store) WriteScoped(title, content, author string, general bool) (string, error) {
 	name := Slug(title)
 	content = strings.TrimSpace(content)
 	switch {
@@ -147,11 +158,14 @@ func (s *Store) WriteAs(title, content, author string) (string, error) {
 	meta, current, err := s.readNote(name)
 	var body string
 	switch {
+	case err == nil && !meta.VisibleFrom(s.project):
+		return "", fmt.Errorf("já existe uma nota com o título %s, do projeto %s, que não aparece nesta pasta. Escolha outro título",
+			name, strings.Join(meta.Projects, ", "))
 	case err == nil:
 		body = strings.TrimRight(current, "\n") + "\n\n" + content + "\n"
 	case errors.Is(err, fs.ErrNotExist):
 		now := s.now()
-		meta = Meta{Created: now}
+		meta = Meta{Created: now, Scope: s.scope(general)}
 		body = "# " + strings.TrimSpace(title) + "\n\n" + content + "\n"
 	default:
 		return "", fmt.Errorf("lendo a nota %s: %w", name, err)
@@ -171,7 +185,7 @@ func (s *Store) EditAs(title, old, replacement, author string) (string, error) {
 	name := Slug(title)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	meta, current, err := s.load(name)
+	meta, current, err := s.loadVisible(name)
 	if err != nil {
 		return "", err
 	}
@@ -194,8 +208,15 @@ func (s *Store) Rewrite(title, content string) (string, error) {
 	return s.RewriteAs(title, content, AuthorMister)
 }
 
-// RewriteAs is Rewrite for a given author.
+// RewriteAs is Rewrite for a given author. The note keeps its scope.
 func (s *Store) RewriteAs(title, content, author string) (string, error) {
+	return s.RewriteScoped(title, content, author, nil)
+}
+
+// RewriteScoped is RewriteAs that can also change the scope: general true
+// makes the note general, false makes it of the session's project (general
+// when the session has no project), nil keeps it.
+func (s *Store) RewriteScoped(title, content, author string, general *bool) (string, error) {
 	name := Slug(title)
 	content = strings.TrimSpace(content)
 	if content == "" {
@@ -203,9 +224,12 @@ func (s *Store) RewriteAs(title, content, author string) (string, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	meta, current, err := s.load(name)
+	meta, current, err := s.loadVisible(name)
 	if err != nil {
 		return "", err
+	}
+	if general != nil {
+		meta.Scope = s.scope(*general)
 	}
 	if !strings.HasPrefix(content, "# ") {
 		heading, _, _ := strings.Cut(current, "\n")
@@ -222,7 +246,7 @@ func (s *Store) Delete(title string) (string, error) {
 	name := Slug(title)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, _, err := s.load(name); err != nil {
+	if _, _, err := s.loadVisible(name); err != nil {
 		return "", err
 	}
 	if err := os.Remove(s.path(name)); err != nil {
@@ -264,12 +288,46 @@ func (s *Store) load(name string) (Meta, string, error) {
 	return meta, body, nil
 }
 
+// loadVisible is load for a note to be changed: a note of another project is
+// refused. Called with s.mu held.
+func (s *Store) loadVisible(name string) (Meta, string, error) {
+	meta, body, err := s.load(name)
+	if err != nil {
+		return Meta{}, "", err
+	}
+	if !meta.VisibleFrom(s.project) {
+		return Meta{}, "", fmt.Errorf("a nota %s é do projeto %s e não aparece nesta pasta: só dá para mexer nela de lá",
+			name, strings.Join(meta.Projects, ", "))
+	}
+	return meta, body, nil
+}
+
+// visible reports whether a note shows in the session. A note that cannot be
+// read does not. Called with s.mu held.
+func (s *Store) visible(name string) bool {
+	meta, _, err := s.readNote(name)
+	return err == nil && meta.VisibleFrom(s.project)
+}
+
+// scope is the scope of a note written as general or not: a session with no
+// project has nowhere to tie a project note. Called with s.mu held.
+func (s *Store) scope(general bool) string {
+	if general || s.project == "" {
+		return ScopeGeneral
+	}
+	return ScopeProject
+}
+
 // save writes the header and the whole text of a note, recording the change:
-// when, from which project and by whom. Called with s.mu held.
+// when, from which project and by whom. A note from before the scope existed
+// is written as general, which it already was. Called with s.mu held.
 func (s *Store) save(name string, meta Meta, body, author string) error {
 	meta.Updated = s.now()
 	if meta.Created.IsZero() {
 		meta.Created = meta.Updated
+	}
+	if meta.Scope == "" {
+		meta.Scope = ScopeGeneral
 	}
 	meta.Projects = addOnce(meta.Projects, s.project)
 	meta.Authors = addOnce(meta.Authors, author)
@@ -308,26 +366,41 @@ func (s *Store) Similar(ctx context.Context, title, content string) (*Note, erro
 	if len(vectors) != 1 {
 		return nil, fmt.Errorf("o provedor de embedding devolveu %d vetores para 1 texto", len(vectors))
 	}
-	var best Note
+	// Only the notes past the threshold have their header read, to leave out
+	// the notes of other projects: the session cannot complete those.
+	var close []Note
 	for name, entry := range idx.Notes {
 		if name == Slug(title) {
 			continue
 		}
+		best := Note{Name: name}
 		for _, section := range entry.Sections {
-			if score := cosine(vectors[0], section); score > best.Score {
-				best = Note{Name: name, Score: score}
-			}
+			best.Score = math.Max(best.Score, cosine(vectors[0], section))
+		}
+		if best.Score >= s.thresholds.Duplicate {
+			close = append(close, best)
 		}
 	}
-	if best.Name == "" || best.Score < s.thresholds.Duplicate {
-		return nil, nil
+	sortNotes(close)
+	for _, n := range close {
+		meta, body, err := s.readNote(n.Name)
+		if err != nil || !meta.VisibleFrom(s.project) {
+			continue
+		}
+		n.Body = strings.TrimSpace(body)
+		return &n, nil
 	}
-	_, body, err := s.readNote(best.Name)
-	if err != nil {
-		return nil, nil
-	}
-	best.Body = strings.TrimSpace(body)
-	return &best, nil
+	return nil, nil
+}
+
+// sortNotes puts the closest first, and ties in name order.
+func sortNotes(notes []Note) {
+	sort.Slice(notes, func(i, j int) bool {
+		if notes[i].Score != notes[j].Score {
+			return notes[i].Score > notes[j].Score
+		}
+		return notes[i].Name < notes[j].Name
+	})
 }
 
 // Read returns the whole text of a note, without its header.
@@ -460,8 +533,18 @@ func (s *Store) sync(ctx context.Context) (index, error) {
 	return fresh, nil
 }
 
-// Search ranks the notes by how close their best section is to the query.
+// Search ranks the notes that show in the session, general or of its project,
+// by how close their best section is to the query.
 func (s *Store) Search(ctx context.Context, query string) ([]Note, error) {
+	return s.search(ctx, query, false)
+}
+
+// SearchAll is Search over every note, of every project.
+func (s *Store) SearchAll(ctx context.Context, query string) ([]Note, error) {
+	return s.search(ctx, query, true)
+}
+
+func (s *Store) search(ctx context.Context, query string, all bool) ([]Note, error) {
 	if s.embedder == nil {
 		return nil, ErrNoEmbedder
 	}
@@ -483,18 +566,18 @@ func (s *Store) Search(ctx context.Context, query string) ([]Note, error) {
 	}
 	notes := make([]Note, 0, len(idx.Notes))
 	for name, entry := range idx.Notes {
+		// The scope is read from the note's header, not kept in the index:
+		// the index stays as it is, with no rebuild for the scope.
+		if !all && !s.visible(name) {
+			continue
+		}
 		best := -1.0
 		for _, section := range entry.Sections {
 			best = math.Max(best, cosine(qv, section))
 		}
 		notes = append(notes, Note{Name: name, Score: best})
 	}
-	sort.Slice(notes, func(i, j int) bool {
-		if notes[i].Score != notes[j].Score {
-			return notes[i].Score > notes[j].Score
-		}
-		return notes[i].Name < notes[j].Name
-	})
+	sortNotes(notes)
 	return notes, nil
 }
 

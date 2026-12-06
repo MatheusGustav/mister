@@ -24,6 +24,16 @@ const (
 // note was used.
 const UsageFileName = "uso-memoria.json"
 
+// Scopes of a note.
+const (
+	// ScopeProject is a note of the folders in its Projects: it shows only in
+	// a session opened in one of them.
+	ScopeProject = "projeto"
+	// ScopeGeneral is a note that shows in any session. A note with no scope
+	// in its header, as every note written before the scope existed, is general.
+	ScopeGeneral = "geral"
+)
+
 // Meta is the header of a note.
 type Meta struct {
 	Created time.Time
@@ -32,6 +42,8 @@ type Meta struct {
 	Projects []string
 	// Authors are who wrote it: AuthorUser, AuthorMister.
 	Authors []string
+	// Scope is ScopeProject or ScopeGeneral; empty is general.
+	Scope string
 	// extra keeps header lines this version does not know, as they are.
 	extra []string
 }
@@ -80,6 +92,11 @@ func splitHeader(text string) (meta Meta, body string, ok bool) {
 		case "autores":
 			meta.Authors = parseList(value)
 			continue
+		case "escopo":
+			if value != "" {
+				meta.Scope = strings.ToLower(value)
+				continue
+			}
 		}
 		if found || strings.TrimSpace(line) != "" {
 			meta.extra = append(meta.extra, line)
@@ -93,7 +110,7 @@ func splitHeader(text string) (meta Meta, body string, ok bool) {
 func looksLikeHeader(header string) bool {
 	for _, line := range strings.Split(header, "\n") {
 		key, _, found := strings.Cut(line, ":")
-		if found && (key == "criada" || key == "atualizada" || key == "projetos" || key == "autores") {
+		if found && (key == "criada" || key == "atualizada" || key == "projetos" || key == "autores" || key == "escopo") {
 			return true
 		}
 	}
@@ -123,6 +140,9 @@ func formatHeader(m Meta) string {
 	b.WriteString("atualizada: " + m.Updated.Format(time.RFC3339) + "\n")
 	b.WriteString("projetos: " + formatList(m.Projects) + "\n")
 	b.WriteString("autores: " + formatList(m.Authors) + "\n")
+	if m.Scope != "" {
+		b.WriteString("escopo: " + m.Scope + "\n")
+	}
 	for _, line := range m.extra {
 		b.WriteString(line + "\n")
 	}
@@ -163,6 +183,17 @@ func (m Meta) FromProject(dir string) bool {
 		}
 	}
 	return false
+}
+
+// General reports whether the note shows in any project. Only a note marked
+// ScopeProject is not general.
+func (m Meta) General() bool { return m.Scope != ScopeProject }
+
+// VisibleFrom reports whether the note shows in a session opened in dir: a
+// general note, or a note of that project. A project note with no folder
+// recorded belongs to none and shows everywhere, so it is never lost.
+func (m Meta) VisibleFrom(dir string) bool {
+	return m.General() || len(m.Projects) == 0 || (dir != "" && m.FromProject(dir))
 }
 
 // usage is how often a note was used.
@@ -242,7 +273,8 @@ type Info struct {
 	LastUse time.Time
 }
 
-// List returns every note, the most recently changed first.
+// List returns the notes that show in the session, general or of its project,
+// the most recently changed first.
 func (s *Store) List() ([]Info, error) {
 	s.mu.Lock()
 	files, err := filepath.Glob(filepath.Join(s.dir, "*.md"))
@@ -260,6 +292,9 @@ func (s *Store) List() ([]Info, error) {
 		if err != nil {
 			s.mu.Unlock()
 			return nil, err
+		}
+		if !meta.VisibleFrom(s.project) {
+			continue
 		}
 		notes = append(notes, Info{Name: name, Title: noteTitle(name, body), Body: strings.TrimSpace(body), Meta: meta})
 	}

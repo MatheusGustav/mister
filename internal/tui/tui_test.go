@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -359,7 +360,7 @@ func TestScreens(t *testing.T) {
 		t.Fatalf("enter na gaveta abre a memória: %v", m.screen)
 	}
 	got = checkScreen(t, m, "memória")
-	if !strings.Contains(got, "Docker") || !strings.Contains(got, "você gravou com #") {
+	if !strings.Contains(got, "Docker") || !strings.Contains(got, "você gravou com #") || !strings.Contains(got, "· projeto ·") {
 		t.Errorf("memória:\n%s", got)
 	}
 	press(m, "tab")
@@ -559,6 +560,47 @@ func TestMemoryDeleteAndEdit(t *testing.T) {
 	}
 	if m.mem.editing || !m.ed.Empty() {
 		t.Error("sair da tela da memória larga a edição e o texto da nota")
+	}
+}
+
+func TestMemoryScreenShowsTheScope(t *testing.T) {
+	m := testModel(t)
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	store := m.opts.Memory
+	if _, err := store.WriteScoped("Atalho", "o gh fica em ~/.local/bin", memory.AuthorMister, true); err != nil {
+		t.Fatal(err)
+	}
+	store.SetProject("/outro/projeto")
+	if _, err := store.WriteAs("Segredo", "nota de outro projeto", memory.AuthorUser); err != nil {
+		t.Fatal(err)
+	}
+	store.SetProject(m.opts.Project)
+	settle(m, m.openMemory())
+	var names []string
+	for _, n := range m.mem.all {
+		names = append(names, n.Title)
+	}
+	if len(names) != 2 || slices.Contains(names, "Segredo") {
+		t.Errorf("a tela lista só as notas desta pasta e as gerais: %v", names)
+	}
+	got := checkScreen(t, m, "memória com escopo")
+	if strings.Contains(got, "Segredo") {
+		t.Errorf("nota de outro projeto na tela:\n%s", got)
+	}
+	for _, want := range []string{"· geral ·", "· projeto ·"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("faltou %q na lista:\n%s", want, got)
+		}
+	}
+	for i, n := range m.mem.shown {
+		m.mem.sel = i
+		want := "do projeto: só aparece nas pastas acima"
+		if n.Title == "Atalho" {
+			want = "geral: aparece em qualquer projeto"
+		}
+		if got := strings.Join(m.memDetail(46, &m.mem), "\n"); !strings.Contains(got, want) {
+			t.Errorf("detalhe de %s sem %q:\n%s", n.Title, want, got)
+		}
 	}
 }
 

@@ -53,6 +53,9 @@ func formatNotes(notes []Note, limit int) (string, int) {
 	included := 0
 	for _, n := range notes {
 		entry := fmt.Sprintf("--- nota: %s ---\n%s\n\n", n.Name, n.Body)
+		if len(n.OtherProject) > 0 {
+			entry = fmt.Sprintf("--- nota: %s ---\n[de outro projeto: %s]\n%s\n\n", n.Name, strings.Join(n.OtherProject, ", "), n.Body)
+		}
 		if b.Len() > 0 && b.Len()+len(entry) > limit {
 			fmt.Fprintf(&b, "[há mais notas relacionadas: use buscar_memoria]\n")
 			break
@@ -63,17 +66,31 @@ func formatNotes(notes []Note, limit int) (string, int) {
 	return strings.TrimSpace(b.String()), included
 }
 
+// scopeText tells the agent where a note it just wrote will show.
+func (s *Store) scopeText(name string) string {
+	meta, err := s.Meta(name)
+	switch {
+	case err != nil:
+		return ""
+	case meta.General():
+		return " (geral: aparece em qualquer projeto)"
+	}
+	return " (do projeto: só aparece nesta pasta)"
+}
+
 // Tools returns the tools that write and search the memory.
 func (s *Store) Tools() []tool.Tool {
 	type writeInput struct {
 		Titulo   string `json:"titulo"`
 		Conteudo string `json:"conteudo"`
 		NotaNova bool   `json:"nota_nova"`
+		Geral    *bool  `json:"geral"`
 	}
 	type searchInput struct {
-		Busca        string `json:"busca"`
-		DesteProjeto bool   `json:"deste_projeto"`
-		Desde        string `json:"desde"`
+		Busca           string `json:"busca"`
+		DesteProjeto    bool   `json:"deste_projeto"`
+		TodosOsProjetos bool   `json:"todos_os_projetos"`
+		Desde           string `json:"desde"`
 	}
 	type editInput struct {
 		Titulo string  `json:"titulo"`
@@ -91,11 +108,15 @@ func (s *Store) Tools() []tool.Tool {
 				"Anotar num título que já existe acrescenta ao fim da nota; para corrigir o que já está escrito, use editar_memoria ou reescrever_memoria. " +
 				"Ligue assuntos relacionados com [[titulo-da-outra-nota]]. " +
 				"Se já existir uma nota muito parecida com outro título, a ferramenta não grava e mostra essa nota, para você completar a que existe. " +
+				"A nota nova é do projeto desta sessão e só aparece em sessões abertas nesta pasta. " +
+				"Use geral: true para fato da máquina, do ambiente ou do usuário, que vale em qualquer projeto. " +
+				"Acrescentar a uma nota que já existe mantém o escopo dela; para trocar, use reescrever_memoria com geral. " +
 				"Não use para o que só vale nesta conversa.",
 			Schema: tool.Object([]string{"titulo", "conteudo"}, map[string]any{
 				"titulo":    tool.Str("assunto da nota, curto"),
 				"conteudo":  tool.Str("o fato, em markdown"),
 				"nota_nova": map[string]any{"type": "boolean", "description": "true para gravar mesmo havendo uma nota parecida, quando o assunto é outro (opcional)"},
+				"geral":     map[string]any{"type": "boolean", "description": "true para nota geral, que aparece em qualquer projeto; o padrão é do projeto desta sessão (opcional, só vale para nota nova)"},
 			}),
 			Run: func(ctx context.Context, _ *tool.Env, raw json.RawMessage) tool.Result {
 				in, err := tool.Decode[writeInput](raw)
@@ -110,11 +131,11 @@ func (s *Store) Tools() []tool.Tool {
 							"Se o assunto é mesmo outro, repita com nota_nova: true.", similar.Name, similar.Body, similar.Name)
 					}
 				}
-				name, err := s.Write(in.Titulo, in.Conteudo)
+				name, err := s.WriteScoped(in.Titulo, in.Conteudo, AuthorMister, in.Geral != nil && *in.Geral)
 				if err != nil {
 					return tool.Fail("não foi possível anotar: %v", err)
 				}
-				return tool.OK("anotado na nota %s", name)
+				return tool.OK("anotado na nota %s%s", name, s.scopeText(name))
 			},
 		},
 		{
@@ -122,9 +143,10 @@ func (s *Store) Tools() []tool.Tool {
 			Description: "Procura na memória de longo prazo, por significado, as notas sobre um assunto e devolve as mais próximas, inteiras. " +
 				"As notas relacionadas à fala do usuário já chegam sozinhas; use esta busca quando o assunto mudar no meio do trabalho.",
 			Schema: tool.Object([]string{"busca"}, map[string]any{
-				"busca":         tool.Str("o assunto, em uma frase"),
-				"deste_projeto": map[string]any{"type": "boolean", "description": "true para só notas escritas a partir da pasta desta sessão (opcional)"},
-				"desde":         tool.Str("só notas alteradas a partir desta data, AAAA-MM-DD (opcional)"),
+				"busca":             tool.Str("o assunto, em uma frase"),
+				"deste_projeto":     map[string]any{"type": "boolean", "description": "true para só notas escritas a partir da pasta desta sessão (opcional)"},
+				"todos_os_projetos": map[string]any{"type": "boolean", "description": "true para buscar também nas notas de outros projetos, que vêm marcadas com as pastas delas; sem ele, só as notas gerais e as deste projeto (opcional)"},
+				"desde":             tool.Str("só notas alteradas a partir desta data, AAAA-MM-DD (opcional)"),
 			}),
 			Parallel: true,
 			Run: func(ctx context.Context, _ *tool.Env, raw json.RawMessage) tool.Result {
@@ -142,7 +164,11 @@ func (s *Store) Tools() []tool.Tool {
 					}
 				}
 				project := s.Project()
-				ranked, err := s.Search(ctx, in.Busca)
+				search := s.Search
+				if in.TodosOsProjetos {
+					search = s.SearchAll
+				}
+				ranked, err := search(ctx, in.Busca)
 				if errors.Is(err, ErrNoEmbedder) {
 					return tool.Fail("%v. Siga sem a memória.", err)
 				}
@@ -154,17 +180,21 @@ func (s *Store) Tools() []tool.Tool {
 					if len(notes) == searchMaxNotes || n.Score < s.thresholds.Walk {
 						break
 					}
-					if in.DesteProjeto || !since.IsZero() {
+					var other []string
+					if in.DesteProjeto || in.TodosOsProjetos || !since.IsZero() {
 						meta, err := s.Meta(n.Name)
 						if err != nil || (in.DesteProjeto && !meta.FromProject(project)) || meta.Updated.Before(since) {
 							continue
+						}
+						if !meta.VisibleFrom(project) {
+							other = meta.Projects
 						}
 					}
 					body, err := s.Read(n.Name)
 					if err != nil {
 						continue
 					}
-					notes = append(notes, Note{Name: n.Name, Body: body, Score: n.Score})
+					notes = append(notes, Note{Name: n.Name, Body: body, Score: n.Score, OtherProject: other})
 				}
 				if len(notes) == 0 {
 					return tool.OK("nenhuma nota sobre esse assunto.")
@@ -210,21 +240,23 @@ func (s *Store) Tools() []tool.Tool {
 		{
 			Name: "reescrever_memoria",
 			Description: "Troca todo o conteúdo de uma nota da memória por um texto novo: o que estava escrito sai. " +
-				"Use quando a nota inteira envelheceu ou ficou confusa de tanto acréscimo. A linha do título fica, a não ser que o conteúdo novo comece com outra.",
+				"Use quando a nota inteira envelheceu ou ficou confusa de tanto acréscimo. A linha do título fica, a não ser que o conteúdo novo comece com outra. " +
+				"Com geral, troca também o escopo da nota; sem ele, o escopo fica como está.",
 			Schema: tool.Object([]string{"titulo", "conteudo"}, map[string]any{
 				"titulo":   title,
 				"conteudo": tool.Str("o conteúdo completo da nota, em markdown"),
+				"geral":    map[string]any{"type": "boolean", "description": "true torna a nota geral, para qualquer projeto; false a deixa só do projeto desta sessão (opcional: sem ele, o escopo não muda)"},
 			}),
 			Run: func(_ context.Context, _ *tool.Env, raw json.RawMessage) tool.Result {
 				in, err := tool.Decode[writeInput](raw)
 				if err != nil {
 					return tool.Fail("%v", err)
 				}
-				name, err := s.Rewrite(in.Titulo, in.Conteudo)
+				name, err := s.RewriteScoped(in.Titulo, in.Conteudo, AuthorMister, in.Geral)
 				if err != nil {
 					return tool.Fail("não foi possível reescrever: %v. Para criar uma nota, use anotar_memoria.", err)
 				}
-				return tool.OK("nota %s reescrita", name)
+				return tool.OK("nota %s reescrita%s", name, s.scopeText(name))
 			},
 		},
 		{

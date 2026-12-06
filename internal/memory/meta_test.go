@@ -22,7 +22,8 @@ func TestStore_HeaderRecordsWhenWhereWho(t *testing.T) {
 	s.SetProject("/home/m/dev/painel")
 	clock := fixedClock(s, time.Date(2026, 12, 6, 0, 11, 0, 0, time.UTC))
 
-	if _, err := s.Write("Celular Redmi", "tem 6 GB"); err != nil {
+	// General, so it can get additions from another project.
+	if _, err := s.WriteScoped("Celular Redmi", "tem 6 GB", AuthorMister, true); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(s.dir, "celular-redmi.md"))
@@ -30,7 +31,7 @@ func TestStore_HeaderRecordsWhenWhereWho(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "---\ncriada: 2026-12-06T00:11:00Z\natualizada: 2026-12-06T00:11:00Z\n" +
-		"projetos: [\"/home/m/dev/painel\"]\nautores: [\"mister\"]\n---\n# Celular Redmi\n\ntem 6 GB\n"
+		"projetos: [\"/home/m/dev/painel\"]\nautores: [\"mister\"]\nescopo: geral\n---\n# Celular Redmi\n\ntem 6 GB\n"
 	if string(data) != want {
 		t.Errorf("arquivo:\n%s\nesperado:\n%s", data, want)
 	}
@@ -227,7 +228,8 @@ func TestTools_SearchFilters(t *testing.T) {
 	s := newStore(t, e)
 	clock := fixedClock(s, time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC))
 	s.SetProject("/velho")
-	if _, err := s.Write("Docker antigo", "a porta do docker era 80"); err != nil {
+	// General, so it shows from /novo too, where deste_projeto leaves it out.
+	if _, err := s.WriteScoped("Docker antigo", "a porta do docker era 80", AuthorMister, true); err != nil {
 		t.Fatal(err)
 	}
 	*clock = time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
