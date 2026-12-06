@@ -127,6 +127,12 @@ type Agent struct {
 	unsent *unsent
 	// carry are the notices of a message taken back: they go with the next one.
 	carry []provider.Block
+
+	// inbox holds what the user wrote straight to this agent while it works:
+	// it goes in at the next pause between tools. inboxMu is taken alone,
+	// never with another lock held inside it.
+	inboxMu sync.Mutex
+	inbox   []string
 }
 
 type unsent struct {
@@ -350,6 +356,8 @@ func (a *Agent) runWith(ctx context.Context, header, input string) (string, erro
 			results := a.runTools(ctx, uses)
 			// The warnings go after the tool results, which must come first.
 			results = append(results, loops.observe(uses)...)
+			// What the user wrote to this agent while the tools ran.
+			results = append(results, a.inboxBlocks()...)
 			// The subject may have changed in the middle of the work, with no
 			// new message: search the memory with what just happened.
 			results = append(results, a.remember(ctx, roundSubject(uses, results))...)
@@ -369,10 +377,59 @@ func (a *Agent) runWith(ctx context.Context, header, input string) (string, erro
 				return "", err
 			}
 		default:
+			// A message that came while the answer was being written would be
+			// lost if the turn ended here: the turn goes on with it.
+			if direct := a.inboxBlocks(); len(direct) > 0 {
+				if err := a.appendUser(direct); err != nil {
+					return "", err
+				}
+				continue
+			}
 			return resp.Message.Text(), nil
 		}
 	}
 	return "", fmt.Errorf("agente %s: %w (%d)", a.set.ID, ErrMaxIterations, a.set.MaxIterations)
+}
+
+// directPrefix opens a message the user wrote straight to a thread, so the
+// thread does not take it for the host.
+const directPrefix = "[sistema] Mensagem do usuário escrita direto para você, sem passar pelo host. Leve em conta a partir daqui:\n\n"
+
+func directMessage(text string) string { return directPrefix + text }
+
+// deliver leaves a message of the user for the agent, read at the next pause
+// between tools or before the turn ends.
+func (a *Agent) deliver(text string) {
+	a.inboxMu.Lock()
+	defer a.inboxMu.Unlock()
+	a.inbox = append(a.inbox, text)
+}
+
+// takeInbox empties the inbox and returns what was in it.
+func (a *Agent) takeInbox() []string {
+	a.inboxMu.Lock()
+	defer a.inboxMu.Unlock()
+	out := a.inbox
+	a.inbox = nil
+	return out
+}
+
+// inboxBlocks empties the inbox into text blocks, one per message.
+func (a *Agent) inboxBlocks() []provider.Block {
+	var blocks []provider.Block
+	for _, text := range a.takeInbox() {
+		blocks = append(blocks, provider.Block{Type: provider.BlockText, Text: directMessage(text)})
+	}
+	return blocks
+}
+
+// joinDirect turns messages left in the inbox into one input.
+func joinDirect(texts []string) string {
+	parts := make([]string, len(texts))
+	for i, text := range texts {
+		parts[i] = directMessage(text)
+	}
+	return strings.Join(parts, "\n\n")
 }
 
 // remember searches the memory with a text and returns the related notes not

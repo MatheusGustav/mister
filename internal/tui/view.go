@@ -63,8 +63,8 @@ func (m *Model) render() string {
 		work = []string{l}
 	}
 	var over []string
-	if m.screen == scrThread {
-		// The strip of threads stays above the field.
+	if (m.screen == scrConversa || m.screen == scrThread) && len(m.threads) > 0 {
+		// The tabs of the host and the threads stay above the field.
 		over = append(over, blank(w), m.threadStrip())
 	}
 	switch {
@@ -87,8 +87,6 @@ func (m *Model) render() string {
 
 	var body []string
 	switch m.screen {
-	case scrMosaico:
-		body = m.viewMosaic(middle)
 	case scrThread:
 		body = m.viewConversation(m.threadID, middle)
 	case scrMemoria:
@@ -127,16 +125,8 @@ func (m *Model) viewBar() []string {
 		left = append(left, sg("memória", style{}))
 	case scrAjuda:
 		left = append(left, sg("ajuda", style{}))
-	case scrMosaico:
-		left = append(left, sg("threads", style{}))
 	case scrThread:
-		n := 0
-		for _, t := range m.threads {
-			if t.ID == m.threadID {
-				n = t.Number
-			}
-		}
-		left = append(left, sg(fmt.Sprintf("threads › [%d] %s", n, m.threadID), style{}))
+		left = append(left, sg(fmt.Sprintf("thread %d · %s", m.threadNumber(m.threadID), m.threadID), style{}))
 	default:
 		left = append(left, sg(homeShort(m.opts.Project), style{}))
 		if meta.Branch != "" {
@@ -180,7 +170,7 @@ func (m *Model) viewField() []string {
 	if len(rows) > fieldMax {
 		start = min(max(cur-fieldMax+1, 0), len(rows)-fieldMax)
 	}
-	focus := !(m.screen == scrMemoria && !m.mem.editing)
+	focus := !(m.screen == scrMemoria && !m.mem.editing) && !m.tabs
 	// The text starts after the margin, the padding and the mark of the field.
 	m.fieldAt = fieldPlace{x: 2 + 2 + 2, rows: rows, first: start, n: min(start+fieldMax, len(rows)) - start, shown: !m.ed.Empty()}
 	var out []row
@@ -194,7 +184,7 @@ func (m *Model) viewField() []string {
 			hint := "Escreva ao Mister" + gMore
 			switch {
 			case m.screen == scrThread:
-				hint = "Escreva ao Mister" + gMore + " (o host repassa às threads)"
+				hint = fmt.Sprintf("Escreva à thread %d%s", m.threadNumber(m.threadID), gMore)
 			case m.mem.editing && m.screen == scrMemoria:
 				hint = "texto da nota · enter salva · esc cancela"
 			}
@@ -224,50 +214,163 @@ func (m *Model) viewWorkLine() string {
 		return line(w, base, sg("  ", style{}), sg(gMemory, fg(palette.ouro)), dim(fmt.Sprintf(" parado esperando permissão · %s · as outras threads seguem", time.Since(m.perm.at).Round(time.Second))))
 	}
 	if m.working {
-		return line(w, base, sg("  ", style{}), sg(working(m.tick), fg(palette.ouro)), dim(fmt.Sprintf(" trabalhando · %s · ", time.Since(m.turnStart).Round(time.Second))), key("esc"), dim(" para parar"))
+		took := time.Since(m.turnStart).Round(time.Second)
+		if m.screen == scrThread {
+			// Here Esc stops the open thread, not the host.
+			return line(w, base, sg("  ", style{}), sg(working(m.tick), fg(palette.ouro)), dim(fmt.Sprintf(" host trabalhando · %s", took)))
+		}
+		return line(w, base, sg("  ", style{}), sg(working(m.tick), fg(palette.ouro)), dim(fmt.Sprintf(" trabalhando · %s · ", took)), key("esc"), dim(" para parar"))
 	}
 	return ""
 }
 
-// viewFooter shows the keys that work now and the threads.
+// viewFooter shows the keys that work now and how things are going.
+//
+// On the left go the keys, a pair of key and meaning each; the last pairs
+// give way when the right side needs the room. On the right: in an open
+// thread, what it does, for how long and the size of its conversation; on
+// the other screens, the memory of the Mister against its ceiling. The
+// permission card, the drawer and the tabs keep the whole line for their
+// keys.
 func (m *Model) viewFooter() string {
 	w := m.w
-	var left []seg
-	sp := func(s string) seg { return dim(s) }
+	type hint struct{ k, d string }
+	var hints []hint
+	var right []seg
 	switch {
+	case m.tabs:
+		hints = []hint{{"←→", "escolher"}, {"enter", "abrir"}, {"esc", "volta ao campo"}}
 	case m.perm != nil:
-		left = []seg{key("enter"), sp(" aprova   "), key("esc"), sp(" nega   ")}
+		hints = []hint{{"enter", "aprova"}, {"esc", "nega"}}
 		if !m.ed.Empty() {
-			left = []seg{sp("com texto no campo, "), key("enter"), sp(" envia a mensagem e o pedido continua esperando")}
+			left := []seg{sg("  ", style{}), dim("com texto no campo, "), key("enter"), dim(" envia a mensagem e o pedido continua esperando")}
+			return line(w, style{bg: palette.chao}, left...)
 		}
 	case m.drawer.open:
-		left = []seg{key("↑↓"), sp(" escolher   "), key("tab"), sp(" completar   "), key("enter"), sp(" executar   "), key("esc"), sp(" fecha")}
-	case m.screen == scrMosaico:
-		left = []seg{key("x"), sp(" parar esta   "), key("X"), sp(" parar todas   "), key("r"), sp(" de novo   "), key("esc"), sp(" volta")}
+		hints = []hint{{"↑↓", "escolher"}, {"tab", "completar"}, {"enter", "executar"}, {"esc", "fecha"}}
 	case m.screen == scrThread:
-		left = []seg{key("←→"), sp(" vizinha   "), key("x"), sp(" parar   "), key("r"), sp(" de novo   "), key("esc"), sp(" volta ao mosaico")}
+		hints = []hint{{"esc", "para a thread"}, {"↑", "abas"}, {"enter", "envia à thread"}}
 	case m.screen == scrMemoria:
-		left = []seg{key("↑↓"), sp(" escolher   "), key("tab"), sp(" filtro   "), key("ctrl+n"), sp(" nova   "), key("esc"), sp(" volta")}
+		hints = []hint{{"↑↓", "escolher"}, {"tab", "filtro"}, {"ctrl+n", "nova"}, {"esc", "volta"}}
 	case m.screen == scrAjuda:
-		left = []seg{key("?"), sp(" ou "), key("esc"), sp(" fecha")}
+		hints = []hint{{"? ou esc", "fecha"}}
 	default:
-		left = []seg{key("/"), sp(" comandos   "), key("@"), sp(" arquivo   "), key("#"), sp(" lembrar   "), key("!"), sp(" terminal   "), key("?"), sp(" ajuda")}
+		hints = []hint{{"/", "comandos"}}
+		if len(m.threads) > 0 {
+			hints = append(hints, hint{"↑", "abas"})
+		}
+		hints = append(hints, hint{"@", "arquivo"}, hint{"#", "lembrar"}, hint{"!", "terminal"}, hint{"?", "ajuda"})
 	}
-	running, queued := 0, 0
-	for _, t := range m.threads {
-		switch t.Status {
-		case agent.StatusRunning, agent.StatusWaiting:
-			running++
-		case agent.StatusQueued:
-			queued++
+	segsOf := func(hints []hint) []seg {
+		segs := []seg{sg("  ", style{})}
+		for i, h := range hints {
+			if i > 0 {
+				segs = append(segs, dim("   "))
+			}
+			segs = append(segs, key(h.k), dim(" "+h.d))
+		}
+		return segs
+	}
+	if m.perm == nil && !m.drawer.open && !m.tabs {
+		// Room for the right side: the line, less the first pair, the gap
+		// between the sides and the margin on the right.
+		room := w - segsWidth(segsOf(hints[:1])) - 3 - 2
+		if m.screen == scrThread {
+			right = m.threadFooter(room)
+		} else {
+			right = m.memoryFooter()
+		}
+		if len(right) > 0 {
+			right = append(right, sg("  ", style{}))
 		}
 	}
-	right := []seg{dim(fmt.Sprintf("threads %d de %d", running, m.opts.Runtime.MaxThreads()))}
-	if queued > 0 {
-		right = append(right, dim(fmt.Sprintf(" · fila %d", queued)))
+	for len(hints) > 1 && segsWidth(segsOf(hints))+3+segsWidth(right) > w {
+		hints = hints[:len(hints)-1]
 	}
-	right = append(right, dim(" · "), key("ctrl+t"), sg("  ", style{}))
-	return lineRight(w, style{bg: palette.chao}, append([]seg{sg("  ", style{})}, left...), right)
+	return lineRight(w, style{bg: palette.chao}, segsOf(hints), right)
+}
+
+// meter is a bar of cells cells filled to pct percent, gold above 80%.
+func meter(pct, cells int) []seg {
+	pct = min(max(pct, 0), 100)
+	filled := pct * cells / 100
+	color := palette.folha
+	if pct > 80 {
+		color = palette.ouro
+	}
+	return []seg{sg(strings.Repeat(gBar, filled), fg(color)), sg(strings.Repeat("░", cells-filled), fg(palette.s3))}
+}
+
+// memoryFooter is the memory the Mister holds, with a bar against its
+// ceiling when there is one.
+func (m *Model) memoryFooter() []seg {
+	used, limit := m.memUsed, m.memLimit
+	if limit == 0 {
+		return []seg{dim("memória " + agent.FormatBytes(used) + " · sem teto")}
+	}
+	segs := []seg{dim("memória ")}
+	segs = append(segs, meter(int(min(used, limit)*100/limit), 10)...)
+	return append(segs, dim(" "+agent.FormatBytes(used)+" de "+agent.FormatBytes(limit)))
+}
+
+// threadFooter is what the open thread does, for how long, and how big its
+// conversation is: a bar up to the size at which it gets summed up, and the
+// bytes of its history when they fit. It takes at most room columns; what
+// the thread does is cut first.
+func (m *Model) threadFooter(room int) []seg {
+	t, ok := m.threadInfo(m.threadID)
+	if !ok {
+		return nil
+	}
+	glyph, color := tabLook(t)
+	var what string
+	switch stateOf(t) {
+	case tabRunning:
+		glyph = working(m.tick)
+		what = m.currentTool(t.ID)
+	case tabWaiting:
+		color = palette.ouro
+		what = "esperando resposta do host"
+	case tabQueued:
+		color = palette.ouro
+		why, _ := queueWhy(t.Report)
+		what = "na fila · " + why
+	case tabDone:
+		what = "concluída"
+	case tabFailed:
+		what = "caiu"
+		if t.Status == agent.StatusInterrupted {
+			what = "parou"
+		}
+	}
+	var tail []seg
+	if e := elapsed(t); e != "" {
+		tail = append(tail, dim(" · "+e))
+	}
+	pct := 0
+	if c := m.opts.Runtime.CompactTokens(); c > 0 {
+		pct = int(t.Stats.ContextTokens * 100 / int64(c))
+	}
+	tail = append(tail, dim(" · conversa "))
+	tail = append(tail, meter(pct, 10)...)
+	tail = append(tail, dim(fmt.Sprintf(" %d%%", pct)))
+	if t.Stats.HistoryBytes > 0 {
+		bytes := dim(" · " + agent.FormatBytes(uint64(t.Stats.HistoryBytes)))
+		if 2+textWidth(what)+segsWidth(tail)+textWidth(bytes.text) <= room {
+			tail = append(tail, bytes)
+		}
+	}
+	whatW := room - 2 - segsWidth(tail)
+	if whatW < 6 {
+		what = ""
+	} else {
+		what = clip(what, whatW)
+	}
+	out := []seg{sg(glyph, fg(color))}
+	if what != "" {
+		out = append(out, sg(" "+what, style{}))
+	}
+	return append(out, tail...)
 }
 
 // viewConversation draws an agent's conversation, from its end unless the
@@ -293,38 +396,6 @@ func (m *Model) viewConversation(id string, height int) []string {
 		return fit(view, height, w)
 	}
 	return view
-}
-
-// threadStrip is the strip of threads above the field in an open thread.
-func (m *Model) threadStrip() string {
-	segs := []seg{sg("  ", style{})}
-	for _, t := range m.threads {
-		glyph := gWorking
-		switch stateOf(t) {
-		case cardQueued, cardWaiting:
-			glyph = gMemory
-		case cardDone:
-			glyph = gDone
-		case cardFailed:
-			glyph = gFail
-		}
-		if t.ID == m.threadID {
-			segs = append(segs, label(fmt.Sprintf("%d %s %s", t.Number, glyph, t.ID), palette.ouro))
-		} else {
-			color := palette.texto
-			switch stateOf(t) {
-			case cardDone:
-				color = palette.folha
-			case cardFailed:
-				color = palette.coral
-			case cardRunning:
-				color = palette.ceu
-			}
-			segs = append(segs, tag(fmt.Sprintf("%d %s", t.Number, glyph), color, palette.s1))
-		}
-		segs = append(segs, sg(" ", style{}))
-	}
-	return line(m.w, style{bg: palette.chao}, segs...)
 }
 
 // viewDrawer draws the drawer above the field.
@@ -568,7 +639,7 @@ func (m *Model) viewStart(height int) []string {
 		{left: []seg{key("/"), dim("  comandos")}},
 		{left: []seg{key("@"), dim("  citar um arquivo")}},
 		{left: []seg{key("#"), dim("  gravar uma memória")}},
-		{left: []seg{key("ctrl+t"), dim("  threads")}},
+		{left: []seg{key("↑"), dim("  abas das threads")}},
 		{left: []seg{key("?"), dim("  todas as teclas")}},
 	}
 	recent := []row{{left: []seg{sg("Conversas recentes", bold(palette.ouro))}, right: []seg{key("/retomar")}}}
@@ -594,7 +665,7 @@ var helpGroups = []struct {
 }{
 	{"Conversa", [][2]string{
 		{"enter", "envia"}, {"shift+enter · ctrl+j", "nova linha (ou \\ e enter)"}, {"esc", "para o host; antes da resposta, devolve a mensagem"},
-		{"esc esc", "volta à mensagem anterior"}, {"↑ ↓", "histórico do que foi escrito"}, {"ctrl+r", "busca no histórico"},
+		{"esc esc", "volta à mensagem anterior"}, {"↑ ↓", "sobem e descem as linhas do campo"}, {"ctrl+r", "busca no histórico"},
 		{"pgup pgdn · end", "rola a conversa · volta ao fim"}, {"ctrl+o", "abre os cartões de ferramentas"},
 		{"mouse · ctrl+v", "seleciona e copia · cola"},
 		{"ctrl+c", "limpa o campo; de novo, sai"}, {"ctrl+d", "sai (campo vazio)"}, {"ctrl+l", "redesenha a tela"},
@@ -603,8 +674,9 @@ var helpGroups = []struct {
 		{"/", "gaveta de comandos"}, {"@", "citar um arquivo"}, {"#", "gravar uma memória"}, {"!", "rodar no terminal"}, {"?", "esta ajuda"},
 	}},
 	{"Threads", [][2]string{
-		{"ctrl+t", "abre ou fecha o mosaico"}, {"← ↑ ↓ →", "anda entre os cartões"}, {"espaço", "espia a saída"},
-		{"enter", "abre a thread"}, {"alt+1 … alt+0", "abre a thread 1 a 10"}, {"x · X", "para esta · para todas"}, {"r", "tenta de novo a que caiu"},
+		{"↑ na 1ª linha", "entra nas abas"}, {"← →", "escolhem a aba"}, {"enter", "abre a aba (host ou thread)"},
+		{"esc · ↓", "volta ao campo"}, {"alt+1 … alt+0", "abre a thread 1 a 10"},
+		{"esc na thread", "para a thread"}, {"enter na thread", "a mensagem vai para ela"},
 	}},
 	{"Memória", [][2]string{
 		{"/memoria", "abre a tela de memória"}, {"tab", "troca o filtro"}, {"e · d", "editar · apagar"}, {"ctrl+n", "nova memória"},

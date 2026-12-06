@@ -23,7 +23,14 @@ const permGuard = 600 * time.Millisecond
 func (m *Model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	k := msg.String()
 
-	// The permission card is in front of everything.
+	// With the focus on the tabs, the arrows, Enter and Esc are theirs.
+	if m.tabs {
+		if done, cmd := m.tabsKey(k); done {
+			return m, cmd
+		}
+	}
+
+	// The permission card is in front of everything else.
 	if m.perm != nil {
 		switch {
 		case k == "esc":
@@ -65,13 +72,6 @@ func (m *Model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, tea.ClearScreen
 	case "ctrl+v":
 		return m, m.pasteText()
-	case "ctrl+t":
-		if m.screen == scrMosaico {
-			m.screen = scrConversa
-		} else {
-			m.openMosaic()
-		}
-		return m, nil
 	case "shift+tab":
 		if m.opts.Gate != nil {
 			mode := m.opts.Gate.Toggle()
@@ -96,10 +96,6 @@ func (m *Model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 
 	switch m.screen {
-	case scrMosaico:
-		if done, cmd := m.mosaicKey(k); done {
-			return m, cmd
-		}
 	case scrThread:
 		if done, cmd := m.threadKey(k); done {
 			return m, cmd
@@ -194,20 +190,19 @@ func (m *Model) fieldKey(msg tea.KeyPressMsg) tea.Cmd {
 		ed.Insert("\n")
 		return nil
 	case "up":
+		// On the first line, ↑ leaves the field for the tabs of the threads.
 		if ed.atFirstLine() {
-			ed.HistoryBack()
-		} else {
-			ed.Key(k)
+			m.enterTabs()
+			return nil
 		}
+		ed.Key(k)
 		m.drawer.sync(m)
 		return nil
 	case "down":
-		if ed.atLastLine() {
-			ed.HistoryForward()
-		} else {
+		if !ed.atLastLine() {
 			ed.Key(k)
+			m.drawer.sync(m)
 		}
-		m.drawer.sync(m)
 		return nil
 	case "ctrl+r":
 		if !ed.Search() {

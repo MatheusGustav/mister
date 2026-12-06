@@ -23,7 +23,7 @@ func waitStatus(t *testing.T, rt *Runtime, id, status string) ThreadInfo {
 	return ThreadInfo{}
 }
 
-func TestRuntime_StopAndRetryThread(t *testing.T) {
+func TestRuntime_StopThreadAndMessageItBack(t *testing.T) {
 	t.Parallel()
 	started := make(chan struct{}, 2)
 	s := newSession(t, testConfig(),
@@ -60,7 +60,8 @@ func TestRuntime_StopAndRetryThread(t *testing.T) {
 		t.Error("thread que não existe")
 	}
 
-	if err := s.rt.RetryThread(context.Background(), "longo"); err != nil {
+	// A message straight to the stopped thread is what sends it back to work.
+	if _, err := s.rt.MessageThread(context.Background(), "longo", "continue"); err != nil {
 		t.Fatal(err)
 	}
 	<-started
@@ -69,8 +70,8 @@ func TestRuntime_StopAndRetryThread(t *testing.T) {
 		t.Errorf("StopThreads parou %d", n)
 	}
 	waitStatus(t, s.rt, "longo", StatusInterrupted)
-	if err := s.rt.RetryThread(context.Background(), "nao-existe"); err == nil {
-		t.Error("repetir um thread que não existe")
+	if _, err := s.rt.MessageThread(context.Background(), "nao-existe", "oi"); err == nil {
+		t.Error("mensagem a um thread que não existe")
 	}
 
 	meta, stats := s.rt.HostInfo()

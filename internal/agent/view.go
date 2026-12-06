@@ -1,10 +1,6 @@
 package agent
 
-import (
-	"context"
-	"fmt"
-	"time"
-)
+import "time"
 
 // ThreadInfo is what the interface shows of a thread.
 type ThreadInfo struct {
@@ -110,33 +106,4 @@ func (rt *Runtime) StopThreads() int {
 		}
 	}
 	return n
-}
-
-// RetryThread sends a thread that failed or was stopped back to work, with
-// the conversation it had.
-func (rt *Runtime) RetryThread(ctx context.Context, id string) error {
-	var (
-		t      *thread
-		status string
-		report string
-	)
-	rt.locked(func() {
-		if t = rt.threads[id]; t != nil {
-			status, report = t.meta.Status, t.meta.Report
-		}
-	})
-	switch {
-	case t == nil:
-		return fmt.Errorf("não existe thread %q nesta sessão", id)
-	case status != StatusFailed && status != StatusInterrupted:
-		return fmt.Errorf("o thread %s está %s; só um que caiu ou parou volta", id, status)
-	case t.agent == nil:
-		return fmt.Errorf("a worktree do thread %s não existe mais", id)
-	}
-	msg := "A rodada anterior parou antes de terminar (" + report + "). Continue a tarefa de onde parou."
-	if err := rt.enqueue(ctx, t, msg); err != nil {
-		return err
-	}
-	rt.pump()
-	return rt.saveMeta()
 }

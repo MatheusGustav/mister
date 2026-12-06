@@ -44,8 +44,6 @@ const (
 	gMore    = "…"
 )
 
-var sparks = []rune("▁▂▃▄▅▆▇")
-
 // Styles used everywhere.
 func fg(c rgb) style        { return style{fg: c} }
 func bold(c rgb) style      { return style{fg: c, bold: true} }

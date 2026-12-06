@@ -229,8 +229,12 @@ func TestRuntime_EnqueueAtOnceTakesTheThreadOnce(t *testing.T) {
 	}
 	th.meta.Status = StatusRunning
 	s.rt.locked(func() { s.rt.queue = nil })
-	if s.rt.enqueue(context.Background(), th, "x") == nil {
-		t.Error("um thread rodando não entra na fila")
+	err := s.rt.enqueue(context.Background(), th, "x")
+	if !errors.Is(err, errBusy) {
+		t.Fatalf("um thread rodando não entra na fila, com errBusy: %v", err)
+	}
+	if want := "o thread caiu já está na fila ou rodando"; err.Error() != want {
+		t.Errorf("mensagem = %q, quero %q", err.Error(), want)
 	}
 }
 

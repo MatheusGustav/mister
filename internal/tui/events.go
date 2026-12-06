@@ -153,4 +153,13 @@ type (
 	}
 	// redrawMsg asks for a frame while text streams in.
 	redrawMsg struct{}
+	// toldMsg says how a message written straight to a thread went: effect
+	// is what happened to it, err why it did not go (or, with an effect, why
+	// the session was not saved after it went).
+	toldMsg struct {
+		id, text string
+		entry    *entry
+		effect   string
+		err      error
+	}
 )

@@ -24,7 +24,6 @@ type command struct {
 }
 
 var commands = []command{
-	{name: "/threads", desc: "ver e controlar as threads", shortcut: "ctrl+t"},
 	{name: "/fila", desc: "quem espera vaga ou memória"},
 	{name: "/parar", desc: "parar tudo; /parar 3 para a thread 3", shortcut: "esc"},
 	{name: "/print", desc: "pedir um print: /print url 390x844"},
@@ -375,16 +374,22 @@ func (m *Model) command(text string) tea.Cmd {
 	}
 	rt := m.opts.Runtime
 	switch name {
-	case "/threads":
-		m.openMosaic()
 	case "/fila":
-		m.openMosaic()
+		// The first thread in line, chosen in the tabs, and why it waits.
+		m.refreshThreads()
 		for i, t := range m.threads {
 			if t.Status == agent.StatusQueued {
-				m.mosaicSel = i
-				break
+				if m.screen != scrThread {
+					m.screen = scrConversa
+				}
+				m.enterTabs()
+				m.tabSel = i + 1
+				why, _ := queueWhy(t.Report)
+				m.setFlash(fmt.Sprintf("thread %d na fila: %s · enter abre", t.Number, why), 5*time.Second)
+				return nil
 			}
 		}
+		m.setFlash("ninguém na fila", twice)
 	case "/parar":
 		if len(args) == 0 {
 			m.stopHost()

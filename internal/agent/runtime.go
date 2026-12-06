@@ -86,13 +86,22 @@ type Runtime struct {
 	closed   bool
 	retrying bool
 	retry    *time.Timer
+	// userNotes tell the host what the user wrote straight to a thread; they
+	// go with the host's next message.
+	userNotes []string
+}
+
+// threadAnswer is the answer to a thread's question, and who gave it.
+type threadAnswer struct {
+	text string
+	user bool
 }
 
 type thread struct {
 	agent  *Agent
 	cancel context.CancelFunc
-	// answer delivers the host's answer to a waiting thread. Guarded by Runtime.mu.
-	answer chan string
+	// answer delivers the answer to a waiting thread. Guarded by Runtime.mu.
+	answer chan threadAnswer
 
 	// Guarded by Runtime.mu.
 	meta     AgentMeta
@@ -453,11 +462,12 @@ func (rt *Runtime) saveMeta() error {
 }
 
 // hostNotices tells the host, once, about threads that finished while it was
-// not waiting for them.
+// not waiting for them, and about what the user wrote straight to a thread.
 func (rt *Runtime) hostNotices() []string {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	var out []string
+	out := rt.userNotes
+	rt.userNotes = nil
 	for _, id := range rt.order {
 		t := rt.threads[id]
 		switch {
@@ -505,27 +515,49 @@ func (rt *Runtime) start(runCtx context.Context, cancel context.CancelFunc, t *t
 		// RunWith already turns a panic of the turn into an error; this one
 		// catches the bookkeeping below, so it cannot take the others down.
 		defer safe.Recover("o thread "+id, nil)
-		report, err := t.agent.RunWith(runCtx, header, input)
-		// The round is over: its prints only take memory now.
-		dropErr := safe.Call("a limpeza dos prints do thread "+id, t.agent.DropImages)
+		var (
+			status  string
+			dropErr error
+		)
+		for again := true; again; {
+			report, err := t.agent.RunWith(runCtx, header, input)
+			header = ""
+			// The round is over: its prints only take memory now.
+			dropErr = safe.Call("a limpeza dos prints do thread "+id, t.agent.DropImages)
 
-		var status string
-		rt.locked(func() {
-			t.finished = rt.opts.Now()
-			switch {
-			case err == nil:
-				t.meta.Status, t.meta.Report = StatusDone, report
-			case errors.Is(err, context.Canceled) && t.meta.Question != "":
-				t.meta.Status = StatusInterrupted
-				t.meta.Report = "o thread foi interrompido enquanto esperava a resposta desta pergunta: " + t.meta.Question
-			case errors.Is(err, context.Canceled):
-				t.meta.Status, t.meta.Report = StatusInterrupted, "o thread foi interrompido antes de terminar."
-			default:
-				t.meta.Status, t.meta.Report = StatusFailed, "o thread falhou: "+err.Error()
-			}
-			t.meta.Question, t.meta.Asked, t.answer = "", false, nil
-			status = t.meta.Status
-		})
+			// The inbox is looked at under the same lock that ends the thread,
+			// so a message MessageThread delivers while the thread is still
+			// Running is never left behind.
+			rt.locked(func() {
+				left := t.agent.takeInbox()
+				// It came after the turn's last look: the thread goes on with
+				// it, or keeps it for its next round when the turn broke.
+				if again = err == nil && len(left) > 0; again {
+					input = joinDirect(left)
+					return
+				}
+				if len(left) > 0 {
+					t.meta.Pending = joinDirect(left)
+				}
+				t.finished = rt.opts.Now()
+				switch {
+				case err == nil:
+					t.meta.Status, t.meta.Report = StatusDone, report
+				case errors.Is(err, context.Canceled) && t.meta.Question != "":
+					t.meta.Status = StatusInterrupted
+					t.meta.Report = "o thread foi interrompido enquanto esperava a resposta desta pergunta: " + t.meta.Question
+				case errors.Is(err, context.Canceled):
+					t.meta.Status, t.meta.Report = StatusInterrupted, "o thread foi interrompido antes de terminar."
+				default:
+					t.meta.Status, t.meta.Report = StatusFailed, "o thread falhou: "+err.Error()
+				}
+				if len(left) > 0 {
+					t.meta.Report += "\n\n" + unreadDirect
+				}
+				t.meta.Question, t.meta.Asked, t.answer = "", false, nil
+				status = t.meta.Status
+			})
+		}
 
 		if dropErr != nil && rt.opts.Hooks.OnNotice != nil {
 			rt.opts.Hooks.OnNotice(id, "não consegui gravar o histórico sem os prints: "+dropErr.Error())
@@ -538,6 +570,10 @@ func (rt *Runtime) start(runCtx context.Context, cancel context.CancelFunc, t *t
 		}
 	})
 }
+
+// unreadDirect closes the report of a thread that stopped with a message of
+// the user still unread.
+const unreadDirect = "Uma mensagem do usuário escrita direto para o thread chegou depois da última pausa e não foi lida; ela vai antes da próxima mensagem quando ele voltar."
 
 // locked runs fn with rt.mu held. The unlock is deferred, so a panic in fn
 // still frees the lock: one agent that breaks cannot freeze the runtime that
@@ -562,20 +598,20 @@ func (rt *Runtime) activeLocked() int {
 
 // ask stops a thread on a question until the host answers it, and returns the
 // answer. The thread keeps its place and its conversation while it waits.
-func (rt *Runtime) ask(ctx context.Context, id, question string) (string, error) {
-	answer := make(chan string, 1)
+func (rt *Runtime) ask(ctx context.Context, id, question string) (threadAnswer, error) {
+	ch := make(chan threadAnswer, 1)
 	var ok bool
 	rt.locked(func() {
 		var t *thread
 		if t, ok = rt.threads[id]; !ok {
 			return
 		}
-		t.answer = answer
+		t.answer = ch
 		t.meta.Status, t.meta.Question, t.meta.Asked = StatusWaiting, question, false
 		t.noticed = false
 	})
 	if !ok {
-		return "", fmt.Errorf("não existe thread %q nesta sessão", id)
+		return threadAnswer{}, fmt.Errorf("não existe thread %q nesta sessão", id)
 	}
 
 	if err := rt.saveMeta(); err != nil && rt.opts.Hooks.OnNotice != nil {
@@ -590,26 +626,128 @@ func (rt *Runtime) ask(ctx context.Context, id, question string) (string, error)
 	}
 
 	select {
-	case text := <-answer:
-		return text, nil
+	case ans := <-ch:
+		return ans, nil
 	case <-ctx.Done():
-		return "", ctx.Err()
+		return threadAnswer{}, ctx.Err()
 	}
 }
 
-// reply hands the host's answer to a waiting thread, which goes back to work.
-// It reports false when the thread is not waiting.
-func (rt *Runtime) reply(id, text string) bool {
+// reply hands the answer to a waiting thread, which goes back to work. It
+// reports false when the thread is not waiting.
+func (rt *Runtime) reply(id string, ans threadAnswer) bool {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	t, ok := rt.threads[id]
-	if !ok || t.meta.Status != StatusWaiting || t.answer == nil {
+	if !ok {
 		return false
 	}
-	t.answer <- text
+	return rt.replyLocked(t, ans)
+}
+
+func (rt *Runtime) replyLocked(t *thread, ans threadAnswer) bool {
+	if t.meta.Status != StatusWaiting || t.answer == nil {
+		return false
+	}
+	t.answer <- ans
 	t.answer = nil
 	t.meta.Status, t.meta.Question, t.meta.Asked = StatusRunning, "", false
 	return true
+}
+
+// wakeUp puts a thread that finished, failed or was stopped back in line to
+// run input, with the conversation it had, and starts it if there is room.
+// It returns the status it ended in and, in line, why it waits.
+func (rt *Runtime) wakeUp(ctx context.Context, t *thread, input string) (status, reason string, err error) {
+	if err := rt.enqueue(ctx, t, input); err != nil {
+		return "", "", err
+	}
+	rt.pump()
+	status, reason = rt.threadState(t.meta.ID)
+	return status, reason, nil
+}
+
+// MessageThread hands a message the user wrote straight to a thread. Where it
+// goes depends on the thread: one running reads it at the next pause between
+// tools, without stopping; one in line gets it when it starts; one waiting
+// for an answer takes it as the answer; one that finished, failed or was
+// stopped goes back to work with it. The host hears about it with its next
+// message. It returns what happened, in a few words, for the screen.
+func (rt *Runtime) MessageThread(ctx context.Context, id, text string) (string, error) {
+	if strings.TrimSpace(text) == "" {
+		return "", errors.New("a mensagem veio vazia")
+	}
+	for range 3 {
+		effect, retry, err := rt.messageThread(ctx, id, text)
+		if err != nil {
+			return "", err
+		}
+		if retry {
+			// The thread changed state between the look and the delivery.
+			continue
+		}
+		rt.locked(func() {
+			rt.userNotes = append(rt.userNotes, fmt.Sprintf(
+				"o usuário escreveu direto ao thread %s (%s). Não repasse de novo; acompanhe pelo relatório. A mensagem:\n%s", id, effect, text))
+		})
+		if err := rt.saveMeta(); err != nil {
+			return effect, fmt.Errorf("o thread %s recebeu a mensagem, mas a sessão não foi gravada: %w", id, err)
+		}
+		return effect, nil
+	}
+	return "", fmt.Errorf("o thread %s mudou de estado no meio da entrega; tente de novo", id)
+}
+
+// messageThread makes one try of MessageThread; retry is true when the thread
+// changed state in the middle and the delivery must look again.
+func (rt *Runtime) messageThread(ctx context.Context, id, text string) (effect string, retry bool, err error) {
+	var (
+		t     *thread
+		ok    bool
+		done  bool
+		agent *Agent
+	)
+	rt.locked(func() {
+		if t, ok = rt.threads[id]; !ok {
+			return
+		}
+		agent = t.agent
+		switch t.meta.Status {
+		case StatusRunning:
+			// start takes what is left in the inbox under rt.mu: delivered
+			// here, the message is read by this turn or by the next one.
+			if agent != nil {
+				agent.deliver(text)
+				effect, done = "entra na próxima pausa entre ferramentas", true
+			}
+		case StatusQueued:
+			t.meta.Pending += "\n\n" + directMessage(text)
+			effect, done = "vai junto quando ele começar", true
+		case StatusWaiting:
+			if rt.replyLocked(t, threadAnswer{text: text, user: true}) {
+				effect, done = "respondeu a pergunta dele", true
+			}
+		}
+	})
+	switch {
+	case !ok:
+		return "", false, fmt.Errorf("não existe thread %q nesta sessão", id)
+	case done:
+		return effect, false, nil
+	case agent == nil:
+		return "", false, fmt.Errorf("a worktree do thread %s não existe mais; ele não pode continuar", id)
+	}
+	status, reason, err := rt.wakeUp(ctx, t, directMessage(text))
+	if err != nil {
+		if errors.Is(err, errBusy) {
+			return "", true, nil
+		}
+		return "", false, err
+	}
+	if status == StatusQueued {
+		return "voltou para a fila: " + reason, false, nil
+	}
+	return "voltou a trabalhar", false, nil
 }
 
 var threadNameRe = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)

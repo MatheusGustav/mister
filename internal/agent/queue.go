@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -30,6 +31,10 @@ const (
 	threadNeedMin     = 16 << 20
 	threadNeedFactor  = 3
 )
+
+// errBusy is what enqueue returns for a thread that is already running,
+// waiting for an answer or in line; the message keeps its id in front.
+var errBusy = errors.New("já está na fila ou rodando")
 
 // queueFull reports whether the line has no room for one more thread.
 func (rt *Runtime) queueFull() (full bool, size int) {
@@ -72,7 +77,7 @@ func (rt *Runtime) enqueue(ctx context.Context, t *thread, input string) error {
 		rt.queue = append(rt.queue, t.meta.ID)
 	})
 	if busy {
-		return fmt.Errorf("o thread %s já está na fila ou rodando", t.meta.ID)
+		return fmt.Errorf("o thread %s %w", t.meta.ID, errBusy)
 	}
 	if full {
 		return fmt.Errorf("a fila já tem %d threads esperando, que é o máximo (o dobro de max_threads)", size)

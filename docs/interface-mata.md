@@ -59,15 +59,17 @@ O tema é escuro e pinta o próprio fundo (`tea.View.BackgroundColor`), então n
 
  (miolo que rola)
 
+ host  1 ◉  2 ◇  3 ✓                                                                          <- abas, só com threads
  ◉ trabalhando · 48 s · esc para parar                                                        <- só quando há trabalho
  › Escreva ao Mister…                                                                         <- campo (s2)
- / comandos   @ arquivo   # lembrar   ! terminal   ? ajuda          threads 0 de 10 · ctrl+t  <- rodapé
+ / comandos   ↑ abas   @ arquivo   # lembrar   ? ajuda       memória ██████░░░░ 3,1 GB de 8 GB  <- rodapé
 ```
 
-- **Barra:** etiqueta ` ◈ mister ` (ouro), pasta, branch (folha); à direita modelo, uso de contexto e taxa de cache. Nas telas internas, o lugar da pasta mostra onde se está: `memória`, `ajuda`, `threads › 1 rotas-api`.
+- **Barra:** etiqueta ` ◈ mister ` (ouro), pasta, branch (folha); à direita modelo, uso de contexto e taxa de cache. Nas telas internas, o lugar da pasta mostra onde se está: `memória`, `ajuda`, `thread 1 · rotas-api`.
+- **Abas:** com pelo menos uma thread na sessão, a faixa de abas fica acima do campo na conversa do host e na thread aberta (seção 7).
 - **Linha de trabalho:** aparece só enquanto o host trabalha; mostra o tempo e lembra do Esc.
-- **Campo:** cresce até 6 linhas, depois rola por dentro. Texto de ajuda quando vazio: "Escreva ao Mister…".
-- **Rodapé:** esquerda = teclas do contexto atual; direita = resumo das threads (`threads 6 de 10 · fila 2 · ctrl+t`). O modo atual aparece na barra: `modo permissão` em apagado ou `modo automático` em ouro.
+- **Campo:** cresce até 6 linhas, depois rola por dentro. Texto de ajuda quando vazio: "Escreva ao Mister…" (na thread aberta, "Escreva à thread 1…").
+- **Rodapé:** esquerda = teclas do contexto atual; os últimos pares somem quando falta espaço. Direita: na thread aberta, o estado dela (seção 7.2); nas outras telas, a memória do Mister com uma barra de 10 células contra o teto (ouro acima de 80%), ou `memória 3,1 GB · sem teto` quando não há limite. Com o cartão de permissão ou a gaveta abertos, ou com o foco nas abas, o rodapé é só das teclas deles. O modo atual aparece na barra: `modo permissão` em apagado ou `modo automático` em ouro.
 
 ## 6. Conversa (tela C1)
 
@@ -92,41 +94,58 @@ Peças, na ordem em que aparecem:
 
 ## 7. Threads
 
-### 7.1 Mosaico (tela C2) — Ctrl+T ou `/threads`
+### 7.1 (saiu)
 
-Substitui o miolo. Linha de título: `Mosaico  6 de 10 em serviço · 2 na fila` e, à direita, as teclas de navegação. Abaixo, uma grade de cartões, 3 por linha (2 por linha com menos de 100 colunas, 1 com menos de 70), com 1 linha em branco entre fileiras.
+O Mosaico (Ctrl+T, `/threads`), com os cartões, o espiar e o gráfico de atividade, saiu com a issue #11. As threads se consultam pelas abas acima do campo (7.2).
 
-Cada cartão tem 3 linhas:
+### 7.2 Abas, thread aberta (tela C4) e mensagem direta
+
+**Abas.** Com pelo menos uma thread na sessão, uma faixa de abas fica acima do campo, na conversa do host e na thread aberta. Sem thread, a faixa não aparece.
 
 ```
- [1] rotas-api                 2m14
- ◉ terminal · go test ./api/...
- ▂▃▅▆▇▇▆▇▅▆▇▇              412 MB
+  host  1 ◉  2 ◇  3 ✓  4 ✗                            <- na conversa do host
+  host  1 ◉  2 ◇ form-cadastro  3 ✓  4 ✗              <- com a thread 2 aberta (nome em ouro)
+  host  1 ◉  2 ◇ form-cadastro   3 ✓ docs-readme   4 ✗  <- navegando, a 3 escolhida (fundo claro)
 ```
 
-| Estado | Fundo | Etiqueta do número | Linha 2 | Linha 3 |
-|---|---|---|---|---|
-| rodando | `s1` | neutra (`s3`) | `◉` ceu + ferramenta atual · alvo | gráfico de atividade (folha) e memória usada |
-| escolhido | `s3` | ouro | igual | igual, com `apagado-s3` |
-| na fila | `fila` | apagada; `na fila` em ouro no lugar do tempo | `◇ esperando memória` ou `◇ esperando vaga` | quanto falta, ou "entra depois da 7" |
-| concluída | `s1` | folha | `✓ concluída` | resumo de uma linha |
-| caiu | `s1` | coral | `✗ caiu · motivo curto` | `r tenta de novo · as outras seguem` |
+- A primeira aba é `host`. Depois, uma por thread: número e sinal do estado na cor dele (`◉` ceu rodando, `◇` na fila ou esperando resposta, `✓` folha concluída, `✗` coral caiu ou parou).
+- A aba aberta (o que está no miolo) é uma etiqueta ouro com o nome. A aba escolhida, enquanto se navega, tem fundo claro (`texto`) com letra `chao` em negrito, e também mostra o nome. Os nomes são cortados em 24 colunas.
+- **Entrar:** ↑ no campo sobe pelas linhas do texto; na primeira linha, passa o foco às abas, na aba aberta. O cursor do campo some enquanto o foco está nas abas. Com a gaveta aberta ou o cartão de permissão expandido, o ↑ continua deles.
+- **Nas abas:** ← → escolhem; Enter abre a escolhida (na aba `host`, volta à conversa do host); Esc ou ↓ voltam ao campo sem trocar. Qualquer outra tecla volta ao campo e vai para ele.
+- Alt+1 … Alt+0 abrem a thread 1 a 10 de qualquer tela, sem passar pelas abas.
+- Se as abas não cabem na largura, a faixa mostra uma janela em volta da escolhida (ou da aberta, fora da navegação), com `‹` e `›` em apagado do lado que tem mais.
 
-Depois das threads, dois cartões fixos: **memória** (barra do uso contra o teto, em ouro quando passa de 80%) e **host** (contagem por estado).
+**Thread aberta.**
 
-O gráfico de atividade são os últimos 12 intervalos de 5 s, com a altura pelo volume de saída da thread.
-
-O host continua disponível: o campo fica na tela e uma linha com a etiqueta ` mister ` mostra a última fala dele.
-
-**Espiar (Espaço):** abre sobre o mosaico um bloco `s3` com as últimas 10 linhas da thread escolhida; Espaço de novo ou Esc fecha.
-
-### 7.2 Thread aberta (tela C4) — Enter no cartão ou Alt+número
-
-- Barra: `threads › [1] rotas-api`; à direita tempo, memória e a worktree.
+- Barra: `thread 1 · rotas-api`; à direita tempo, memória e a worktree.
 - Primeiro bloco (`s2`): etiqueta ` host pediu ` e a tarefa que o host passou.
 - Depois, a conversa da própria thread com as mesmas peças da seção 6; a etiqueta de quem fala é ` thread 1 ` (ceu).
-- Acima do campo, a **faixa de threads**: uma etiqueta por thread (`2 ◉`, `7 ◇`, `9 ✓`, `10 ✗`), a aberta em ouro com o nome. ← → troca para a vizinha.
-- O campo continua falando com o host; o texto de ajuda diz isso. Só o host fala com as threads. Para interromper uma thread, a tecla é `x`.
+- Esc, com nada na frente (gaveta, cartão de permissão, abas), para a thread aberta. Na conversa do host, o Esc segue a seção 11.
+
+**Mensagem direta.** Com uma thread aberta, o que se envia vai para ela, não para o host. Os prefixos `/`, `#` e `!` funcionam como na conversa do host. A mensagem aparece na conversa da thread como ` você `, e a linha de aviso diz o que aconteceu com ela:
+
+| Estado da thread | O que a mensagem faz |
+|---|---|
+| rodando | não para a thread: entra na próxima pausa entre ferramentas, depois dos resultados, como um bloco `[sistema] Mensagem do usuário escrita direto para você…`. Se a rodada termina sem outra ferramenta, a thread continua com a mensagem |
+| na fila | vai junto quando ela começar |
+| esperando resposta do host | é a resposta à pergunta dela |
+| concluída, caída ou parada | ela volta a trabalhar com a mensagem (ou volta para a fila, se não houver vaga), pelo mesmo caminho do `continuar_thread` do host |
+| worktree apagada | não vai: a mensagem volta ao campo e o aviso mostra o erro |
+
+O host fica sabendo: na próxima mensagem dele entra o aviso `o usuário escreveu direto ao thread rotas-api (entra na próxima pausa entre ferramentas). Não repasse de novo; …`, com o texto. Se a mensagem não pode ser entregue, ela sai da conversa e volta ao campo, e o host não recebe aviso.
+
+Se a thread para (Esc) com uma mensagem que chegou depois da última pausa, a mensagem não se perde: fica gravada na sessão, o relatório da thread diz que há uma mensagem não lida, e ela vai antes da próxima quando a thread voltar.
+
+**Rodapé da thread aberta.** À esquerda, `esc para a thread · ↑ abas · enter envia à thread`. À direita, o que ela faz e o tamanho da conversa:
+
+```
+ ◉ terminal · go test ./api/... · 2m14 · conversa ████░░░░░░ 41% · 412 MB
+```
+
+- o que faz: a ferramenta atual e o alvo, `escrevendo…` ou `pensando…`; `esperando resposta do host` ou `na fila · esperando memória` em ouro; `concluída`, `caiu` ou `parou`;
+- o tempo desde que começou (parado no fim, quando terminou);
+- a conversa: o contexto da última chamada contra o ponto em que ela é resumida, em barra de 10 células (ouro acima de 80%) e em %;
+- o tamanho do histórico, se couber. Sem espaço, o "o que faz" é cortado primeiro.
 
 ### 7.3 Avisos
 
@@ -147,8 +166,7 @@ Comandos:
 
 | Comando | O que faz | Atalho |
 |---|---|---|
-| `/threads` | abre o mosaico | Ctrl+T |
-| `/fila` | abre o mosaico já com o foco na primeira da fila | |
+| `/fila` | põe o foco nas abas, na primeira thread da fila, e diz por que ela espera; Enter abre | |
 | `/parar` | para tudo; `/parar 3` para só a thread 3 | Esc |
 | `/print` | tira print de uma URL: `/print localhost:5173 390x844` | |
 | `/memoria` | abre a tela de memória | |
@@ -185,7 +203,7 @@ Aceitar nomes sem acento e com acento (`/memoria` e `/memória`).
 
 1. bloco `s1` de até 8 linhas com a arte ASCII já existente do comando `mister demo`, centralizada;
 2. linha centralizada `Mister está pronto em ~/dev/painel` e, abaixo, em apagado, memórias, vagas livres e teto de memória;
-3. dois blocos lado a lado: "Para começar" (`/`, `@`, `#`, Ctrl+T, `?`) e "Conversas recentes" (as 3 últimas, a primeira escolhida).
+3. dois blocos lado a lado: "Para começar" (`/`, `@`, `#`, ↑ abas das threads, `?`) e "Conversas recentes" (as 3 últimas, a primeira escolhida).
 
 Some na primeira mensagem enviada.
 
@@ -198,8 +216,15 @@ Some na primeira mensagem enviada.
 | Esc | host trabalhando | para o host. Antes da primeira palavra da resposta, tira a mensagem da conversa e devolve o texto ao campo. Mostra por 2 s "esc de novo para parar as N threads" |
 | Esc (de novo, em até 2 s) | threads rodando | para todas as threads |
 | Esc Esc | tudo parado, campo vazio | volta à mensagem anterior para editar |
-| Esc | gaveta, mosaico, memória, ajuda, espiada | fecha e volta |
-| ↑ ↓ | campo | histórico do que foi escrito (quando o cursor está na primeira ou última linha) |
+| Esc | gaveta, memória, ajuda | fecha e volta |
+| Esc | abas | volta ao campo sem trocar de aba |
+| Esc | thread aberta, nada na frente | para essa thread |
+| ↑ ↓ | campo | sobem e descem pelas linhas do texto |
+| ↑ | primeira linha do campo, com threads | entra nas abas, na aba aberta |
+| ← → | abas | escolhem a aba |
+| Enter | abas | abre a aba escolhida; na aba `host`, volta à conversa do host |
+| ↓ | abas | volta ao campo sem trocar |
+| Enter | thread aberta | envia a mensagem direto à thread (seção 7.2) |
 | Ctrl+R | campo | busca no histórico |
 | Arrastar o mouse | qualquer | seleciona e copia ao soltar |
 | Backspace, Delete | campo com texto selecionado | apaga o selecionado |
@@ -211,22 +236,17 @@ Some na primeira mensagem enviada.
 | Ctrl+C | campo | limpa o campo; de novo em até 2 s, sai |
 | Ctrl+D | campo vazio | sai |
 | Shift+Tab | campo | modo: permissão ↔ automático |
-| `/` `@` `#` `!` | começo da linha | comandos, arquivo, gravar memória, comando de terminal || `?` | campo vazio | ajuda |
-| Ctrl+T | qualquer | abre ou fecha o mosaico |
-| ← ↑ ↓ → | mosaico | anda entre os cartões |
-| Espaço | mosaico | espia a saída |
-| Enter | mosaico | abre a thread |
+| `/` `@` `#` `!` | começo da linha | comandos, arquivo, gravar memória, comando de terminal |
+| `?` | campo vazio | ajuda |
 | Alt+1 … Alt+0 | qualquer | abre a thread 1 a 10 |
-| ← → | thread aberta | thread vizinha |
-| x | mosaico, thread aberta | para essa thread |
-| X | mosaico | para todas; pede `s / n` |
-| r | mosaico, thread aberta | tenta de novo a que caiu |
 | e, d, Ctrl+N | memória | editar, apagar, nova |
 | Tab | memória | troca o filtro |
 
-Regra do Esc: ele sempre age sobre o que está na frente. Com uma tela ou gaveta aberta, fecha. Sem nada aberto e com trabalho rodando, para. Nunca faz as duas coisas no mesmo toque.
+Saíram com a issue #11: Ctrl+T e o mosaico, Espaço (espiar), ← → para a thread vizinha, `x` (parar a thread: agora é Esc nela), `X` (parar todas: agora é Esc Esc no host) e `r` (tentar de novo: o host faz com `continuar_thread`, ou o usuário manda mensagem à thread caída). O ↑ não percorre mais o histórico: a última mensagem volta com Esc Esc, e o histórico inteiro com Ctrl+R.
 
-No mosaico, na thread aberta e na memória, as letras soltas (x, X, r, e, d), o Espaço e as setas só comandam a tela quando o campo está vazio; com texto no campo, vão para o texto e movem o cursor. No mosaico, ↑ ↓ andam entre cartões em vez de abrir o histórico.
+Regra do Esc: ele sempre age sobre o que está na frente. Com uma tela, gaveta ou as abas abertas, fecha. Sem nada aberto e com trabalho rodando, para: na thread aberta, ela; na conversa do host, o host e, de novo, as threads. Nunca faz as duas coisas no mesmo toque.
+
+Na memória, as letras soltas (e, d) e as setas só comandam a tela quando o campo está vazio; com texto no campo, vão para o texto e movem o cursor.
 
 ## 12. Bubble Tea, Lip Gloss e Bubbles
 
@@ -240,7 +260,7 @@ Confirmado nos anúncios da v2:
 
 Conferido na implementação (bubbletea v2.2.0): o campo de texto, o markdown e as camadas foram feitos no próprio pacote, sem Bubbles, Glamour nem Lip Gloss (seção 16).
 
-Organização sugerida: um modelo raiz com barra, campo e rodapé, e um miolo que é uma destas telas: `inicio`, `conversa`, `mosaico`, `thread`, `memoria`, `ajuda`. A gaveta e a espiada são sobreposições do miolo. Todas as cores e glifos num único pacote de tema, sem hex espalhado pelo código. A interface só lê o estado do agente por mensagens (`tea.Msg`) vindas das goroutines; nunca bloquear o `Update`.
+Organização sugerida: um modelo raiz com barra, campo e rodapé, e um miolo que é uma destas telas: `inicio`, `conversa`, `thread`, `memoria`, `ajuda`. A gaveta, o cartão de permissão e as abas ficam entre o miolo e o campo. Todas as cores e glifos num único pacote de tema, sem hex espalhado pelo código. A interface só lê o estado do agente por mensagens (`tea.Msg`) vindas das goroutines; nunca bloquear o `Update`.
 
 ## 13. Ordem de implementação sugerida
 
@@ -255,7 +275,7 @@ Organização sugerida: um modelo raiz com barra, campo e rodapé, e um miolo qu
 
 ## 14. Decisões do dono
 
-- **Aprovado:** o campo fala só com o host, e só o host fala com as threads. Para interromper uma thread, `x`.
+- **Aprovado (issue #11, substitui o "campo fala só com o host" e o `x`):** sem tela separada para as threads; elas ficam nas abas acima do campo, com o host na primeira. Com uma thread aberta, o campo fala direto com ela, e o host recebe aviso. Esc para a thread aberta. Sem tecla de tentar de novo, sem espiar e sem gráfico de atividade.
 - **Aprovado:** a memória passa a guardar data, projeto, autor e uso (seção 15.1).
 - **Aprovado:** comandos em português.
 - **Aprovado:** Shift+Tab alterna entre modo permissão e modo automático. Não há modo plano.
@@ -285,7 +305,7 @@ autores: [mister, voce]
 - Notas antigas sem cabeçalho: `criada` e `atualizada` saem da data do arquivo; `projetos` e `autores` ficam vazios até o próximo acréscimo.
 - `buscar_memoria` ganha filtros opcionais `projeto` e `desde`, para o próprio agente achar as notas com facilidade.
 - O atalho `#` e o `/lembrar` ainda não existem na linha de comando atual e entram junto com esta interface.
-- O `/memory` atual (agentes, RAM, fila) deixa de existir: isso passa para o Mosaico e o `/fila`; `/memoria` vira a tela de notas.
+- O `/memory` atual (agentes, RAM, fila) deixa de existir: isso passa para as abas, o rodapé e o `/fila`; `/memoria` vira a tela de notas.
 
 ### 15.2 Modos permissão e automático
 
@@ -318,8 +338,21 @@ Tomadas no branch `interface`, sem o dono por perto. Cada uma é fácil de rever
 - Terminal: a ferramenta não manda saída parcial, então o cartão mostra o tempo correndo; se falhar, as últimas 5 linhas.
 - Print: URL e tamanho; ao terminar, quantos prints e o tempo. O peso do arquivo não chega à interface.
 - Diff: o número da linha vem do arquivo lido depois da edição; se o trecho não for achado, a linha fica sem número.
-- Mosaico: a "memória" de cada thread é o tamanho do histórico dela; o gráfico soma texto e chamadas de ferramenta a cada 5 s. O cartão de memória mostra heap + pilhas do processo contra o teto (`SetMemoryLimit`).
-- Thread aberta: mostra o que a interface viu desde que abriu, com a tarefa no primeiro bloco. A faixa de threads fica fixa acima do campo.
+- A memória do rodapé mostra heap + pilhas do processo contra o teto (`SetMemoryLimit`), nas duas pontas com a mesma unidade do resto da interface (`FormatBytes`). O tamanho de uma thread é o do histórico dela.
+- Thread aberta: mostra o que a interface viu desde que abriu, com a tarefa no primeiro bloco.
+
+**Abas e mensagem direta (issue #11)**
+
+- ↓ na última linha do campo não faz nada: sem o ↑ no histórico, não há para onde o ↓ avançar. O ↑ entra nas abas na primeira linha lógica do texto (a que começa depois de um Enter), não na primeira linha quebrada pela largura.
+- O foco nas abas vem antes do cartão de permissão: com o foco nelas, Enter e Esc são das abas e não aprovam nem negam. Fora delas, o cartão continua na frente.
+- Qualquer tecla que não seja das abas tira o foco delas e vai para o campo, para não prender quem começou a digitar.
+- Com o cartão de permissão ou a gaveta abertos, ou com o foco nas abas, o lado direito do rodapé some e fica só com as teclas deles (em 80 colunas, a memória ou o estado da thread cortariam o "esc volta ao campo").
+- `/fila` deixou de abrir uma tela: põe o foco nas abas, na primeira da fila, e diz por que ela espera.
+- Na thread aberta, a linha de trabalho do host não lembra do Esc, porque ali o Esc para a thread.
+- A mensagem direta aparece na conversa da thread logo no envio; se o agente recusa (thread que não existe, worktree apagada), ela sai da conversa e volta ao campo.
+- No agente: a caixa de entrada de cada thread é uma lista com mutex (`Agent.inbox`). As mensagens entram depois dos `tool_result` da rodada, juntas num bloco `[sistema]`. Se a rodada acaba sem ferramenta e há mensagem na caixa, o laço continua com ela. Se a thread termina (parada ou com erro) com mensagem na caixa, ela vai para `Pending` na sessão e o relatório avisa.
+- A resposta a uma pergunta da thread (`perguntar_host`) agora diz se veio do usuário ou do host, e a thread sabe disso.
+- Mensagem a uma thread concluída, caída ou parada usa o mesmo caminho do `continuar_thread` (`wakeUp`: fila, vaga e gravação da sessão).
 - `NO_COLOR`: sem nenhum código de cor, etiquetas entre colchetes e meias linhas trocadas por espaço.
 
 **Comandos**

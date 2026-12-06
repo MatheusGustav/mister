@@ -110,18 +110,6 @@ func TestEditor(t *testing.T) {
 	e.Remember("primeiro")
 	e.Remember("segundo")
 	e.Reset()
-	e.Insert("rascunho")
-	e.HistoryBack()
-	if e.Value() != "segundo" {
-		t.Errorf("↑: %q", e.Value())
-	}
-	e.HistoryBack()
-	e.HistoryForward()
-	e.HistoryForward()
-	if e.Value() != "rascunho" {
-		t.Errorf("↓ volta ao rascunho: %q", e.Value())
-	}
-	e.Reset()
 	e.Insert("pri")
 	if !e.Search() || e.Value() != "primeiro" {
 		t.Errorf("ctrl+r: %q", e.Value())
@@ -284,6 +272,8 @@ func press(m *Model, keys ...string) tea.Cmd {
 		default:
 			if rest, ok := strings.CutPrefix(k, "ctrl+"); ok {
 				msg = tea.KeyPressMsg{Code: rune(rest[0]), Mod: tea.ModCtrl}
+			} else if rest, ok := strings.CutPrefix(k, "alt+"); ok {
+				msg = tea.KeyPressMsg{Code: rune(rest[0]), Mod: tea.ModAlt}
 			} else {
 				r := []rune(k)
 				msg = tea.KeyPressMsg{Code: r[0], Text: k}
@@ -382,7 +372,7 @@ func TestScreens(t *testing.T) {
 		t.Errorf("esc fecha a memória")
 	}
 
-	// Help and mosaic.
+	// Help.
 	m.working = false
 	m.ed.Reset()
 	press(m, "?")
@@ -390,15 +380,13 @@ func TestScreens(t *testing.T) {
 	if !strings.Contains(got, "Threads") || !strings.Contains(got, "automático ↔ permissão") {
 		t.Errorf("ajuda:\n%s", got)
 	}
-	press(m, "esc", "ctrl+t")
-	if m.screen != scrMosaico {
-		t.Fatal("ctrl+t abre o mosaico")
-	}
-	got = checkScreen(t, m, "mosaico")
-	if !strings.Contains(got, "Mosaico") || !strings.Contains(got, "memória") || !strings.Contains(got, "host") {
-		t.Errorf("mosaico:\n%s", got)
+	if strings.Contains(got, "ctrl+t") || strings.Contains(got, "osaico") {
+		t.Errorf("a ajuda não fala mais do mosaico:\n%s", got)
 	}
 	press(m, "esc")
+	if m.screen != scrConversa {
+		t.Fatal("esc fecha a ajuda")
+	}
 
 	// Modes and the permission card.
 	press(m, "shift+tab")
@@ -562,7 +550,13 @@ func TestMemoryDeleteAndEdit(t *testing.T) {
 	if !m.mem.editing || m.ed.Empty() {
 		t.Fatal("e edita a nota no campo")
 	}
-	press(m, "ctrl+t")
+	m.listThreads = func() []agent.ThreadInfo {
+		return []agent.ThreadInfo{{Number: 1, ID: "t1", Status: agent.StatusRunning}}
+	}
+	press(m, "alt+1")
+	if m.screen != scrThread {
+		t.Fatalf("alt+1 abre a thread 1: %v", m.screen)
+	}
 	if m.mem.editing || !m.ed.Empty() {
 		t.Error("sair da tela da memória larga a edição e o texto da nota")
 	}
@@ -602,25 +596,6 @@ func TestPermissionCardShowsTheWholeCommand(t *testing.T) {
 	}
 }
 
-func TestStopAllAsksAgain(t *testing.T) {
-	m := testModel(t)
-	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
-	m.openMosaic()
-	press(m, "X")
-	if !m.confirming() {
-		t.Fatal("X pergunta antes de parar todas")
-	}
-	m.setFlash("thread 1 terminou", twice)
-	if m.confirming() {
-		t.Error("outro aviso tira a pergunta da tela, e ela deixa de valer")
-	}
-	press(m, "X")
-	m.flashUntil = time.Now().Add(-time.Second)
-	if m.confirming() {
-		t.Error("a pergunta vence com o aviso")
-	}
-}
-
 func TestPlain(t *testing.T) {
 	plain = true
 	defer func() { plain = false }()
@@ -635,7 +610,7 @@ func TestPlain(t *testing.T) {
 	}
 }
 
-func TestMosaicAndThread(t *testing.T) {
+func TestTabsAndThread(t *testing.T) {
 	m := testModel(t)
 	now := time.Now()
 	threads := []agent.ThreadInfo{
@@ -659,27 +634,253 @@ func TestMosaicAndThread(t *testing.T) {
 		t.Errorf("aviso de pergunta: %q", m.flash)
 	}
 
-	m.screen = scrMosaico
-	for _, size := range [][2]int{{80, 24}, {99, 40}, {120, 40}, {200, 50}} {
-		m.w, m.h = size[0], size[1]
-		got := checkScreen(t, m, "mosaico")
-		for _, want := range []string{"rotas-api", "go test ./api/...", "na fila", "esperando memória", "concluída", "caiu · índice fora do limite"} {
-			if size[1] >= 40 && !strings.Contains(got, want) {
-				t.Errorf("faltou %q no mosaico %v:\n%s", want, size, got)
+	m.started = true
+	m.memUsed, m.memLimit = 3<<30, 8<<30
+	sizes := [][2]int{{80, 24}, {120, 40}, {200, 50}}
+
+	// The host, with the tabs above the field and the memory in the footer.
+	for _, size := range sizes {
+		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		got := checkScreen(t, m, "host com threads")
+		for _, want := range []string{"host", "1 " + gWorking, "5 " + gFail, "memória", "de " + agent.FormatBytes(8<<30)} {
+			if !strings.Contains(got, want) {
+				t.Errorf("faltou %q no host %v:\n%s", want, size, got)
+			}
+		}
+		for _, gone := range []string{"ctrl+t", "threads 1 de", "fila 1"} {
+			if strings.Contains(got, gone) {
+				t.Errorf("o rodapé não tem mais %q:\n%s", gone, got)
 			}
 		}
 	}
-	m.peek = true
-	m.w, m.h = 120, 50
-	checkScreen(t, m, "espiada")
-	m.peek = false
+	m.memLimit = 0
+	if got := checkScreen(t, m, "memória sem teto"); !strings.Contains(got, "sem teto") {
+		t.Errorf("sem limite, o rodapé diz sem teto:\n%s", got)
+	}
 
-	m.screen, m.threadID = scrThread, "rotas-api"
-	got := checkScreen(t, m, "thread aberta")
-	for _, want := range []string{"threads › [1] rotas-api", "host pediu", "testes da api", "terminal", "1 " + gWorking + " rotas-api", "o host repassa"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("faltou %q na thread:\n%s", want, got)
+	// ↑ goes into the tabs, on the open one; ← → choose, Enter opens. In 80
+	// columns the keys of the tabs keep the whole footer, without the memory.
+	m.memLimit = 8 << 30
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	press(m, "up")
+	if !m.tabs || m.tabSel != 0 {
+		t.Fatalf("↑ no campo vazio entra nas abas, na do host: %v %d", m.tabs, m.tabSel)
+	}
+	if got := checkScreen(t, m, "navegando nas abas"); !strings.Contains(got, "esc volta ao campo") || strings.Contains(got, "memória") {
+		t.Errorf("o rodapé mostra só as teclas das abas:\n%s", got)
+	}
+	press(m, "left")
+	if m.tabSel != 0 {
+		t.Errorf("← na primeira aba fica nela: %d", m.tabSel)
+	}
+	press(m, "right", "right")
+	checkScreen(t, m, "aba 2 escolhida")
+	if m.screen != scrConversa {
+		t.Error("escolher não abre")
+	}
+	press(m, "enter")
+	if m.tabs || m.screen != scrThread || m.threadID != "form-cadastro" {
+		t.Fatalf("enter abre a thread escolhida: %v %v %q", m.tabs, m.screen, m.threadID)
+	}
+	press(m, "up")
+	if m.tabSel != 2 {
+		t.Errorf("↑ numa thread entra nas abas na dela: %d", m.tabSel)
+	}
+	for range 9 {
+		press(m, "right")
+	}
+	if m.tabSel != len(threads) {
+		t.Errorf("→ na última aba fica nela: %d", m.tabSel)
+	}
+	press(m, "left", "left", "left", "left", "left", "enter")
+	if m.tabs || m.screen != scrConversa {
+		t.Fatalf("enter na aba host volta à conversa: %v %v", m.tabs, m.screen)
+	}
+
+	// Esc and ↓ go back to the field without changing the screen; any other
+	// key goes back too and lands in the field.
+	press(m, "up", "right", "esc")
+	if m.tabs || m.screen != scrConversa {
+		t.Errorf("esc volta ao campo sem trocar: %v %v", m.tabs, m.screen)
+	}
+	press(m, "up", "right", "down")
+	if m.tabs || m.screen != scrConversa {
+		t.Errorf("↓ volta ao campo sem trocar: %v %v", m.tabs, m.screen)
+	}
+	press(m, "up", "a")
+	if m.tabs || m.ed.Value() != "a" {
+		t.Errorf("outra tecla volta ao campo e escreve nele: %v %q", m.tabs, m.ed.Value())
+	}
+
+	// With text of several lines, ↑ climbs the lines and only goes into the
+	// tabs from the first.
+	m.ed.Set("um\ndois\ntrês")
+	for i, want := range []bool{false, false, true} {
+		press(m, "up")
+		if m.tabs != want {
+			t.Fatalf("↑ número %d: abas %v, devia %v (linha %d)", i+1, m.tabs, want, m.ed.row)
 		}
+	}
+	press(m, "esc")
+	if m.ed.Value() != "um\ndois\ntrês" {
+		t.Errorf("entrar e sair das abas não mexe no texto: %q", m.ed.Value())
+	}
+
+	// The drawer keeps the ↑.
+	m.ed.Reset()
+	typeText(m, "/")
+	if !m.drawer.open {
+		t.Fatal("/ abre a gaveta")
+	}
+	press(m, "up")
+	if m.tabs || !m.drawer.open {
+		t.Errorf("com a gaveta aberta o ↑ é dela: abas %v, gaveta %v", m.tabs, m.drawer.open)
+	}
+	m.ed.Reset()
+	m.drawer.close()
+
+	// An open thread: its conversation, its tab in gold, and in the footer
+	// what it does, for how long and the size of its conversation.
+	press(m, "alt+1")
+	if m.screen != scrThread || m.threadID != "rotas-api" {
+		t.Fatalf("alt+1 abre a thread 1: %v %q", m.screen, m.threadID)
+	}
+	for _, size := range sizes {
+		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		got := checkScreen(t, m, "thread aberta")
+		for _, want := range []string{"thread 1 · rotas-api", "host pediu", "testes da api", "1 " + gWorking + " rotas-api", "Escreva à thread 1", "para a thread", "conversa", "%", "2m1"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("faltou %q na thread %v:\n%s", want, size, got)
+			}
+		}
+		if size[0] >= 120 && !strings.Contains(got, "go test ./api/...") {
+			t.Errorf("o rodapé diz o que a thread faz %v:\n%s", size, got)
+		}
+		if strings.Contains(got, "a mensagem vai para o host") || strings.Contains(got, "mosaico") {
+			t.Errorf("sobrou texto do mosaico %v:\n%s", size, got)
+		}
+	}
+	for _, c := range []struct{ id, want string }{
+		{"form-cadastro", "esperando resposta do host"},
+		{"refatorar-auth", "na fila · esperando memória"},
+		{"docs-readme", "concluída"},
+		{"lint-fix", "caiu"},
+	} {
+		m.openThread(c.id)
+		if got := checkScreen(t, m, "rodapé de "+c.id); !strings.Contains(got, c.want) {
+			t.Errorf("o rodapé de %s diz %q:\n%s", c.id, c.want, got)
+		}
+	}
+
+	// Esc in an open thread stops it, and the screen stays.
+	m.openThread("rotas-api")
+	press(m, "esc")
+	if m.screen != scrThread || !strings.Contains(m.flash, "thread 1") {
+		t.Errorf("esc na thread é para ela: %v %q", m.screen, m.flash)
+	}
+}
+
+func TestManyTabsIn80Columns(t *testing.T) {
+	m := testModel(t)
+	var threads []agent.ThreadInfo
+	for i := 1; i <= 10; i++ {
+		threads = append(threads, agent.ThreadInfo{Number: i, ID: fmt.Sprintf("thread-nome-longo-%02d", i), Status: agent.StatusRunning, Since: time.Now()})
+	}
+	m.listThreads = func() []agent.ThreadInfo { return threads }
+	m.started = true
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m.openThread(threads[0].ID)
+	strip := func(what string) string {
+		t.Helper()
+		got := checkScreen(t, m, what)
+		row := ansi.Strip(m.threadStrip())
+		if !strings.Contains(got, row) {
+			t.Errorf("%s: a faixa não está na tela", what)
+		}
+		if used := ansi.StringWidth(strings.TrimRight(row, " ")); used > m.w-2 {
+			t.Errorf("%s: a faixa encosta na borda (%d de %d): %q", what, used, m.w, row)
+		}
+		return row
+	}
+	press(m, "up", "left")
+	if row := strip("host escolhido"); !strings.Contains(row, "host") || !strings.Contains(row, "›") || strings.Contains(row, "‹") {
+		t.Errorf("com a host escolhida, a faixa começa nela e marca que tem mais à direita: %q", row)
+	}
+	for range 10 {
+		press(m, "right")
+	}
+	if row := strip("thread 10 escolhida"); !strings.Contains(row, "10 "+gWorking+" thread-nome-longo-10") || !strings.Contains(row, "‹") {
+		t.Errorf("a faixa acompanha a aba escolhida: %q", row)
+	}
+	press(m, "enter")
+	if m.threadID != threads[9].ID {
+		t.Fatalf("enter abre a thread 10: %q", m.threadID)
+	}
+	if row := strip("thread 10 aberta"); !strings.Contains(row, "thread-nome-longo-10") {
+		t.Errorf("fora das abas, a faixa acompanha a aberta: %q", row)
+	}
+	m.Update(tea.WindowSizeMsg{Width: 200, Height: 50})
+	if row := strip("10 threads no desktop"); strings.Contains(row, "‹") || strings.Contains(row, "›") {
+		t.Errorf("com espaço, a faixa mostra todas: %q", row)
+	}
+}
+
+func TestHostWithoutThreadsHasNoTabs(t *testing.T) {
+	m := testModel(t)
+	m.started = true
+	m.conv(agent.HostID).add(&entry{kind: eUser, at: time.Now(), text: "oi"})
+	for _, size := range [][2]int{{80, 24}, {200, 50}} {
+		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		got := checkScreen(t, m, "host sem threads")
+		if strings.Contains(got, " host ") || strings.Contains(got, "abas") {
+			t.Errorf("sem thread, sem faixa e sem a dica das abas %v:\n%s", size, got)
+		}
+	}
+	press(m, "up")
+	if m.tabs {
+		t.Error("sem thread, ↑ não entra nas abas")
+	}
+}
+
+func TestMessageToThread(t *testing.T) {
+	m := testModel(t)
+	m.listThreads = func() []agent.ThreadInfo {
+		return []agent.ThreadInfo{{Number: 1, ID: "nao-existe", Status: agent.StatusRunning}}
+	}
+	m.started = true
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	press(m, "alt+1")
+
+	// The runtime refuses: the message leaves the thread and goes back to the
+	// field, and nothing went to the host.
+	typeText(m, "olha o teste")
+	settle(m, press(m, "enter"))
+	if m.ed.Value() != "olha o teste" || !strings.Contains(m.flash, "não existe thread") {
+		t.Errorf("a mensagem recusada volta ao campo: %q, aviso %q", m.ed.Value(), m.flash)
+	}
+	for _, e := range m.conv("nao-existe").entries {
+		if e.kind == eUser {
+			t.Errorf("a mensagem recusada sai da conversa: %q", e.text)
+		}
+	}
+	if m.working || len(m.conv(agent.HostID).entries) > 0 {
+		t.Error("a mensagem à thread não vai ao host")
+	}
+
+	// The prefixes work as on the host.
+	m.ed.Reset()
+	typeText(m, "#a api sobe na porta 9000")
+	settle(m, press(m, "enter"))
+	notes, err := m.opts.Memory.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, n := range notes {
+		found = found || strings.Contains(n.Body, "porta 9000")
+	}
+	if !found {
+		t.Error("# na thread grava na memória")
 	}
 }
 

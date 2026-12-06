@@ -53,7 +53,6 @@ type screen int
 
 const (
 	scrConversa screen = iota
-	scrMosaico
 	scrThread
 	scrMemoria
 	scrAjuda
@@ -93,10 +92,12 @@ type Model struct {
 
 	drawer drawer
 
-	mosaicSel  int
-	peek       bool
-	threadID   string
-	confirmAll bool
+	// threadID is the thread on the screen in scrThread.
+	threadID string
+	// tabs says the focus is on the tabs above the field, not on the field;
+	// tabSel is the chosen tab: 0 is the host, i+1 the thread m.threads[i].
+	tabs   bool
+	tabSel int
 
 	mem memScreen
 
@@ -108,8 +109,7 @@ type Model struct {
 	escAt      time.Time
 	ctrlCAt    time.Time
 
-	threads  []agent.ThreadInfo
-	activity map[string]*activity
+	threads []agent.ThreadInfo
 	// listThreads reads the threads of the runtime; tests swap it.
 	listThreads func() []agent.ThreadInfo
 
@@ -140,18 +140,12 @@ type Model struct {
 	pasteText func() tea.Cmd
 }
 
-type activity struct {
-	buckets [12]int
-	current int
-}
-
 func newModel(ctx context.Context, opts Options) *Model {
 	m := &Model{
-		opts:     opts,
-		ctx:      ctx,
-		ed:       newEditor(),
-		convs:    map[string]*conversation{},
-		activity: map[string]*activity{},
+		opts:  opts,
+		ctx:   ctx,
+		ed:    newEditor(),
+		convs: map[string]*conversation{},
 	}
 	m.started = opts.Resumed
 	m.mem.search = newEditor()
@@ -202,9 +196,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.refreshThreads()
 			m.memUsed, m.memLimit = memoryUse()
 		}
-		if m.tick%10 == 0 {
-			m.shiftActivity()
-		}
 		return m, tickCmd()
 	case tea.KeyPressMsg:
 		model, cmd := m.key(msg)
@@ -222,14 +213,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.answered = true
 		}
 		m.conv(msg.agent).text(m.who(msg.agent), plainText(msg.delta))
-		m.bump(msg.agent, len(msg.delta))
 		return m, nil
 	case toolCallMsg:
 		if msg.agent == agent.HostID {
 			m.answered = true
 		}
 		m.conv(msg.agent).toolCall(msg.call, msg.at, m.rootOf(msg.agent))
-		m.bump(msg.agent, 40)
 		return m, nil
 	case toolResultMsg:
 		run := m.conv(msg.agent).toolResult(msg.call, msg.res, msg.at)
@@ -240,7 +229,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if run != nil && run.name == "delegar" && run.state == toolOK {
 			m.refreshThreads()
 		}
-		m.bump(msg.agent, len(msg.res.Content)/4)
 		return m, nil
 	case noticeMsg:
 		m.notice(msg.agent, msg.text)
@@ -283,6 +271,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case memSearchMsg:
 		m.memSearched(msg)
+		return m, nil
+	case toldMsg:
+		m.told(msg)
 		return m, nil
 	}
 	return m, nil
@@ -333,32 +324,13 @@ func (m *Model) refreshThreads() {
 			c.add(&entry{kind: eTask, at: t.Since, text: t.Task})
 		}
 	}
-	if m.mosaicSel >= len(m.threads) {
-		m.mosaicSel = max(len(m.threads)-1, 0)
-	}
-}
-
-func (m *Model) bump(id string, n int) {
-	a, ok := m.activity[id]
-	if !ok {
-		a = &activity{}
-		m.activity[id] = a
-	}
-	a.current += n
-}
-
-// shiftActivity closes a 5-second slice of the activity graphs.
-func (m *Model) shiftActivity() {
-	for _, a := range m.activity {
-		copy(a.buckets[:], a.buckets[1:])
-		a.buckets[len(a.buckets)-1] = a.current
-		a.current = 0
+	m.tabSel = min(m.tabSel, len(m.threads))
+	if len(m.threads) == 0 {
+		m.tabs = false
 	}
 }
 
 func (m *Model) setFlash(text string, d time.Duration) {
-	// Another notice takes the place of the question "parar todas?".
-	m.confirmAll = false
 	m.flash = text
 	m.flashUntil = time.Now().Add(d)
 }
@@ -435,7 +407,8 @@ func firstFact(body string) string {
 	return strings.TrimPrefix(strings.SplitN(body, "\n", 2)[0], "# ")
 }
 
-// send hands the field's text to the host, or runs what it asks for.
+// send hands the field's text to the host, or to the open thread, or runs
+// what it asks for.
 func (m *Model) send() tea.Cmd {
 	text := strings.TrimSpace(m.ed.Value())
 	if text == "" {
@@ -451,6 +424,8 @@ func (m *Model) send() tea.Cmd {
 		return m.remember(strings.TrimSpace(strings.TrimPrefix(text, "#")))
 	case strings.HasPrefix(text, "!"):
 		return m.shell(strings.TrimSpace(strings.TrimPrefix(text, "!")))
+	case m.screen == scrThread:
+		return m.tell(m.threadID, text)
 	}
 	return m.ask(text)
 }

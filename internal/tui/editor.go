@@ -15,10 +15,6 @@ type editor struct {
 	col   int
 
 	history []string
-	// histPos is where ↑ and ↓ are in the history; len(history) is the text
-	// being written, kept in draft while the user walks the history.
-	histPos int
-	draft   string
 
 	// searching is on after Ctrl+R: query is what is being looked for and
 	// found the history entry shown.
@@ -54,8 +50,6 @@ func (e *editor) Set(text string) {
 func (e *editor) Reset() {
 	e.lines = [][]rune{{}}
 	e.row, e.col = 0, 0
-	e.histPos = len(e.history)
-	e.draft = ""
 	e.searching = false
 }
 
@@ -67,7 +61,6 @@ func (e *editor) Remember(text string) {
 	if n := len(e.history); n == 0 || e.history[n-1] != text {
 		e.history = append(e.history, text)
 	}
-	e.histPos = len(e.history)
 }
 
 // Insert puts text at the cursor; line breaks open new lines.
@@ -124,7 +117,8 @@ func (e *editor) cut(a, b fieldPos) {
 	e.row, e.col = a.line, a.col
 }
 
-// atFirstLine and atLastLine decide whether ↑ and ↓ walk the history.
+// atFirstLine says ↑ leaves the text for the tabs of the threads; atLastLine
+// says a \ before Enter breaks the line.
 func (e *editor) atFirstLine() bool { return e.row == 0 }
 func (e *editor) atLastLine() bool  { return e.row == len(e.lines)-1 }
 
@@ -199,32 +193,6 @@ func (e *editor) Key(k string) bool {
 	return true
 }
 
-// HistoryBack and HistoryForward walk what was sent before.
-func (e *editor) HistoryBack() bool {
-	if e.histPos == 0 || len(e.history) == 0 {
-		return false
-	}
-	if e.histPos == len(e.history) {
-		e.draft = e.Value()
-	}
-	e.histPos--
-	e.Set(e.history[e.histPos])
-	return true
-}
-
-func (e *editor) HistoryForward() bool {
-	if e.histPos >= len(e.history) {
-		return false
-	}
-	e.histPos++
-	if e.histPos == len(e.history) {
-		e.Set(e.draft)
-	} else {
-		e.Set(e.history[e.histPos])
-	}
-	return true
-}
-
 // SearchStart begins (or continues) a search back in the history for
 // what the field holds.
 func (e *editor) Search() bool {
@@ -232,12 +200,10 @@ func (e *editor) Search() bool {
 		e.searching = true
 		e.query = e.Value()
 		e.found = len(e.history)
-		e.draft = e.Value()
 	}
 	for i := e.found - 1; i >= 0; i-- {
 		if strings.Contains(strings.ToLower(e.history[i]), strings.ToLower(e.query)) {
 			e.found = i
-			e.histPos = i
 			e.Set(e.history[i])
 			return true
 		}

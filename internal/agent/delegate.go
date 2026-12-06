@@ -53,11 +53,14 @@ func (rt *Runtime) askTool() tool.Tool {
 			if question == "" {
 				return tool.Fail("'pergunta' veio vazia.")
 			}
-			answer, err := rt.ask(ctx, env.AgentID, question)
+			ans, err := rt.ask(ctx, env.AgentID, question)
 			if err != nil {
 				return tool.Fail("a pergunta ficou sem resposta: %v", err)
 			}
-			return tool.OK("Resposta do host:\n%s", answer)
+			if ans.user {
+				return tool.OK("Resposta do usuário, escrita direto para você, sem passar pelo host:\n%s", ans.text)
+			}
+			return tool.OK("Resposta do host:\n%s", ans.text)
 		},
 	}
 }
@@ -333,7 +336,7 @@ func (rt *Runtime) continueTool() tool.Tool {
 			case !ok:
 				return tool.Fail("não existe thread %q nesta sessão. Threads: %s", in.Nome, strings.Join(names, ", "))
 			case status == StatusWaiting:
-				if !rt.reply(in.Nome, in.Mensagem) {
+				if !rt.reply(in.Nome, threadAnswer{text: in.Mensagem}) {
 					return tool.Fail("o thread %s deixou de esperar a resposta. Veja o estado dele com listar_threads.", in.Nome)
 				}
 				if err := rt.saveMeta(); err != nil {
@@ -347,11 +350,10 @@ func (rt *Runtime) continueTool() tool.Tool {
 			case t.agent == nil:
 				return tool.Fail("a worktree do thread %s não existe mais; ele não pode continuar. Delegue de novo com outro nome.", in.Nome)
 			}
-			if err := rt.enqueue(ctx, t, in.Mensagem); err != nil {
+			status, reason, err := rt.wakeUp(ctx, t, in.Mensagem)
+			if err != nil {
 				return tool.Fail("o thread %s não voltou: %v. Use aguardar_threads e tente quando a fila andar.", in.Nome, err)
 			}
-			rt.pump()
-			status, reason := rt.threadState(in.Nome)
 			if err := rt.saveMeta(); err != nil {
 				return tool.Fail("o thread %s está %s, mas a sessão não foi gravada: %v", in.Nome, status, err)
 			}
