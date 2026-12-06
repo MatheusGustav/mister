@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/MatheusGustav/mister/internal/safe"
@@ -43,14 +44,19 @@ func (rt *Runtime) queueFullLocked() (full bool, size int) {
 
 // enqueue puts a thread in line to run input. What an earlier entry left
 // unstarted (a session closed with the thread in line) goes before it. The
-// room is checked under the same lock that adds, so two calls at once cannot
-// both take the last place.
+// room and the thread's state are checked under the same lock that adds, so
+// two calls at once cannot both take the last place or both put the same
+// thread in line.
 func (rt *Runtime) enqueue(ctx context.Context, t *thread, input string) error {
 	var (
-		full bool
-		size int
+		full, busy bool
+		size       int
 	)
 	rt.locked(func() {
+		busy = t.meta.Status == StatusRunning || t.meta.Status == StatusWaiting || slices.Contains(rt.queue, t.meta.ID)
+		if busy {
+			return
+		}
 		if full, size = rt.queueFullLocked(); full {
 			return
 		}
@@ -65,6 +71,9 @@ func (rt *Runtime) enqueue(ctx context.Context, t *thread, input string) error {
 		t.queuedCtx = context.WithoutCancel(ctx)
 		rt.queue = append(rt.queue, t.meta.ID)
 	})
+	if busy {
+		return fmt.Errorf("o thread %s já está na fila ou rodando", t.meta.ID)
+	}
 	if full {
 		return fmt.Errorf("a fila já tem %d threads esperando, que é o máximo (o dobro de max_threads)", size)
 	}
@@ -108,6 +117,8 @@ func (rt *Runtime) pump() {
 		)
 		rt.locked(func() {
 			rt.queue = rt.queue[1:]
+			// Running from here, so enqueue refuses it before start runs.
+			next.meta.Status = StatusRunning
 			ctx, input = next.queuedCtx, next.meta.Pending
 			next.queuedCtx = nil
 			if fresh {

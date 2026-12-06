@@ -202,6 +202,38 @@ func TestRuntime_EnqueueAtOnceRespectsTheLimit(t *testing.T) {
 	}
 }
 
+func TestRuntime_EnqueueAtOnceTakesTheThreadOnce(t *testing.T) {
+	t.Parallel()
+	s := newSession(t, testConfig(),
+		func(int, provider.Request) (*provider.Response, error) { return say("ok"), nil },
+		func(int, provider.Request) (*provider.Response, error) { return say("ok"), nil })
+
+	th := &thread{meta: AgentMeta{ID: "caiu", Status: StatusFailed}}
+	var (
+		wg       sync.WaitGroup
+		accepted atomic.Int32
+	)
+	start := make(chan struct{})
+	for range 50 {
+		wg.Go(func() {
+			<-start
+			if s.rt.enqueue(context.Background(), th, "x") == nil {
+				accepted.Add(1)
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	if got := accepted.Load(); got != 1 {
+		t.Errorf("o mesmo thread entrou %d vezes na fila", got)
+	}
+	th.meta.Status = StatusRunning
+	s.rt.locked(func() { s.rt.queue = nil })
+	if s.rt.enqueue(context.Background(), th, "x") == nil {
+		t.Error("um thread rodando não entra na fila")
+	}
+}
+
 func TestRuntime_BrokenBookkeepingFreesThePlace(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig()
