@@ -134,7 +134,8 @@ func TestClient_Complete_RequestShape(t *testing.T) {
 	}
 
 	system := body["system"].([]any)[0].(map[string]any)
-	if system["text"] != "instruções do agente" || system["cache_control"].(map[string]any)["type"] != "ephemeral" {
+	// With the 20260209 search the sandbox notice follows the role text (see TestBuildParams_SandboxNotice).
+	if text, _ := system["text"].(string); !strings.HasPrefix(text, "instruções do agente") || system["cache_control"].(map[string]any)["type"] != "ephemeral" {
 		t.Errorf("o bloco de instruções deveria fechar o começo fixo com um ponto de cache: %v", system)
 	}
 	if top := body["cache_control"].(map[string]any); top["type"] != "ephemeral" {
@@ -368,6 +369,55 @@ func TestClient_Complete_ModelVariations(t *testing.T) {
 	tools := body["tools"].([]any)
 	if search := tools[len(tools)-1].(map[string]any); search["type"] != "web_search_20250305" {
 		t.Errorf("o haiku usa a versão básica da pesquisa: %v", search["type"])
+	}
+}
+
+func TestBuildParams_SandboxNotice(t *testing.T) {
+	t.Parallel()
+	systemOf := func(model, system string, search bool) []sdk.BetaTextBlockParam {
+		req := baseRequest()
+		req.Model, req.System = model, system
+		if !search {
+			req.WebSearch = nil
+		}
+		params, err := buildParams(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return params.System
+	}
+
+	got := systemOf("claude-opus-5-5", "instruções do agente", true)
+	if len(got) == 0 {
+		t.Fatal("system vazio")
+	}
+	last := got[len(got)-1]
+	if !strings.HasPrefix(got[0].Text, "instruções do agente\n\n") || !strings.HasSuffix(last.Text, sandboxNotice) {
+		t.Errorf("o system deveria ter o papel e terminar com o aviso: %q", last.Text)
+	}
+	if last.CacheControl.Type == "" {
+		t.Error("o ponto de cache deveria estar no último bloco do system")
+	}
+	for _, b := range got[:len(got)-1] {
+		if b.CacheControl.Type != "" {
+			t.Error("só o último bloco do system leva o ponto de cache")
+		}
+	}
+
+	if only := systemOf("claude-opus-5-5", "", true); len(only) != 1 || only[0].Text != sandboxNotice {
+		t.Errorf("sem papel, o system deveria ser só o aviso: %v", only)
+	}
+	for name, got := range map[string][]sdk.BetaTextBlockParam{
+		"haiku":          systemOf("claude-haiku-5-5", "instruções do agente", true),
+		"sem pesquisa":   systemOf("claude-opus-5-5", "instruções do agente", false),
+		"haiku sem pesq": systemOf("claude-haiku-5-5", "instruções do agente", false),
+	} {
+		if len(got) != 1 || got[0].Text != "instruções do agente" || got[0].CacheControl.Type == "" {
+			t.Errorf("%s: o system deveria ficar idêntico ao de antes: %v", name, got)
+		}
+	}
+	if none := systemOf("claude-haiku-5-5", "", true); len(none) != 0 {
+		t.Errorf("haiku sem papel não gera system: %v", none)
 	}
 }
 

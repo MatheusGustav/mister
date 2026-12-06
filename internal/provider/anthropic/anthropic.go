@@ -166,9 +166,18 @@ func buildParams(req provider.Request) (sdk.BetaMessageNewParams, error) {
 		// top-level marker follows the growing tail of the conversation.
 		CacheControl: sdk.NewBetaCacheControlEphemeralParam(),
 	}
-	if req.System != "" {
+	system := req.System
+	if req.WebSearch != nil && hasSearchSandbox(req.Model) {
+		// The notice follows the role text in the same block, so the cache
+		// marker stays on the last system block and the prefix stays fixed.
+		if system != "" {
+			system += "\n\n"
+		}
+		system += sandboxNotice
+	}
+	if system != "" {
 		params.System = []sdk.BetaTextBlockParam{{
-			Text:         req.System,
+			Text:         system,
 			CacheControl: sdk.NewBetaCacheControlEphemeralParam(),
 		}}
 	}
@@ -220,9 +229,23 @@ func toolParam(spec provider.ToolSpec) *sdk.BetaToolParam {
 	}
 }
 
+// sandboxNotice tells the model what the code sandbox that comes with the
+// web_search_20260209 tool is, since it is easily mistaken for the user's machine.
+const sandboxNotice = "# Ambiente da pesquisa na web\n" +
+	"A pesquisa na web desta API vem com um sandbox remoto de execução de código (ferramentas code_execution, bash_code_execution e text_editor_code_execution). " +
+	"Esse sandbox roda fora da máquina do usuário e não enxerga os arquivos do projeto: nada feito nele muda o projeto. " +
+	"Arquivo e comando do projeto, só pelas ferramentas do Mister (rodar_comando, ler_arquivo, editar_arquivo, escrever_arquivo). " +
+	"Dentro do sandbox, web_search devolve um texto JSON: use json.loads antes de ler os campos."
+
+// hasSearchSandbox reports whether webSearchParam picks the version that
+// brings the remote sandbox (every model but Haiku).
+func hasSearchSandbox(model string) bool {
+	return !strings.Contains(model, "haiku")
+}
+
 func webSearchParam(model string, maxUses int) sdk.BetaToolUnionParam {
 	uses := param.NewOpt(int64(maxUses))
-	if strings.Contains(model, "haiku") {
+	if !hasSearchSandbox(model) {
 		return sdk.BetaToolUnionParam{OfWebSearchTool20250305: &sdk.BetaWebSearchTool20250305Param{MaxUses: uses}}
 	}
 	return sdk.BetaToolUnionParam{OfWebSearchTool20260209: &sdk.BetaWebSearchTool20260209Param{MaxUses: uses}}
