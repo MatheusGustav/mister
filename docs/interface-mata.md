@@ -338,7 +338,8 @@ Tomadas no branch `interface`, sem o dono por perto. Cada uma é fácil de rever
 
 - O modo começa no automático. A lista de regras está em `internal/permission/rules.go` e erra para o lado de perguntar: apagar dentro da pasta de trabalho é livre, `/tmp` é livre para redirecionar saída, `pkill` por nome pergunta.
 - Caminho escrito com variável ou substituição (`$HOME/x`, `"$f"`, `$(pwd)`) pergunta quando é alvo de `rm`, `chmod` e parentes, redirecionamento, `tee`, ou das escritas abaixo: a regra não sabe para onde ele aponta. O mesmo vale para os arquivos que `xargs` lê da entrada e para o programa cujo nome o shell monta (`$EDITOR x`, `$(printf rm)`). Decidido pelo dono; um classificador melhor fica para depois (issue #7).
-- "Escrever fora da pasta" pega também copiar por cima (`cp`, `install`, `ln`), mover (`mv`), esvaziar (`truncate`), editar (`sed -i`) e `rsync` com `--delete` ou `--remove-source-files`. Chaves (`{a,b}`) são expandidas antes de olhar o caminho.
+- "Escrever fora da pasta" pega também copiar por cima (`cp`, `install`, `ln`), mover (`mv`), esvaziar (`truncate`), editar (`sed -i`) e `rsync` para fora da pasta ou para outra máquina. Chaves (`{a,b}`) são expandidas antes de olhar o caminho.
+- "Comandos que a regra não vê": um shell lendo comandos da entrada (`echo ... | bash`, `bash <<< ...`) ou `sh -c`/`eval` aninhados além de 3 camadas perguntam.
 - Um pedido por vez na tela; os outros esperam, e o cartão mostra "1 de N".
 - O chat de linha não tem como perguntar: nele, o que uma regra pega é recusado e o agente é avisado para mostrar o comando ao usuário.
 

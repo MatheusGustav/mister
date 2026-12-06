@@ -31,6 +31,8 @@ type command struct {
 	cwd string
 	// root is the work folder.
 	root string
+	// deep is a shell or eval nested deeper than the parser opens.
+	deep bool
 }
 
 func (c command) prog() string {
@@ -80,7 +82,12 @@ func DefaultRules() []Rule {
 		{
 			Name:   "comando montado pelo shell",
 			Reason: "o nome do programa só aparece quando o shell roda, e a regra não sabe o que ele faz",
-			cmd:    func(c command) bool { return len(c.args) > 0 && strings.ContainsAny(c.args[0], "$`") },
+			cmd:    builtName,
+		},
+		{
+			Name:   "comandos que a regra não vê",
+			Reason: "o shell vai ler comandos da entrada ou de camadas demais, e a regra não consegue olhar o que eles fazem",
+			cmd:    func(c command) bool { return c.deep || shellReadsInput(c) },
 		},
 		{
 			Name:   "apagar fora da pasta",
@@ -144,6 +151,59 @@ func DefaultRules() []Rule {
 		},
 	}
 }
+
+// builtName: the program's name comes from a variable, a substitution, a
+// glob or braces, as in $x, /bin/r? or {rm,-rf,~}.
+func builtName(c command) bool {
+	if len(c.args) == 0 {
+		return false
+	}
+	name := c.args[0]
+	if strings.ContainsAny(name, "$`*?") || (strings.Contains(name, "[") && name != "[" && name != "[[") {
+		return true
+	}
+	if strings.Contains(name, "{") {
+		words, ok := braces(name)
+		return !ok || len(words) > 1
+	}
+	return false
+}
+
+// shellReadsInput: a shell with no -c and no script reads its commands from
+// the input, as in "echo 'rm -rf ~' | bash" or bash <<< "...".
+func shellReadsInput(c command) bool {
+	if !inSet(c.prog(), shells...) {
+		return false
+	}
+	args := c.args[1:]
+	if hasFlag(args, "", "--version", "--help") {
+		return false
+	}
+	_, hasC, ok := shellString(args)
+	if hasC {
+		return false
+	}
+	return !ok || readsStdin(args)
+}
+
+// readsStdin: -s makes a shell read the input even with arguments.
+func readsStdin(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--" || a == "-" || !(strings.HasPrefix(a, "-") || strings.HasPrefix(a, "+")):
+			return false
+		case inSet(a, "--rcfile", "--init-file", "-o", "+o", "-O", "+O"):
+			i++
+		case strings.HasPrefix(a, "--"):
+		case a[0] == '-' && strings.Contains(a[1:], "s"):
+			return true
+		}
+	}
+	return false
+}
+
+var shells = []string{"sh", "bash", "zsh", "dash", "ksh", "fish"}
 
 func inSet(s string, set ...string) bool {
 	for _, v := range set {
@@ -484,7 +544,7 @@ func checkoutPaths(c command, args []string) bool {
 		return len(ops) > 1
 	}
 	p := ops[0]
-	if p == "." || strings.ContainsAny(p, "*?[") {
+	if p == "." || strings.ContainsAny(p, "*?[$`") {
 		return true
 	}
 	if !filepath.IsAbs(p) {
@@ -614,15 +674,40 @@ func redirectOutside(c command) bool {
 
 // writesOutside: changing t touches something outside the work folder, or a
 // path only the shell knows. /tmp is fine: logs and servers' output go there.
+// Braces are expanded first, so /tmp/{x,../etc/hosts} does not pass as /tmp.
 func writesOutside(c command, t string) bool {
-	clean := filepath.Clean(t)
-	for _, tmp := range []string{"/tmp", filepath.Clean(os.TempDir())} {
-		if clean == tmp || strings.HasPrefix(clean, tmp+"/") {
-			return false
+	if strings.ContainsAny(t, "$`") {
+		return true
+	}
+	words, ok := braces(t)
+	if !ok {
+		return true
+	}
+	for _, w := range words {
+		if inTmp(c, w) {
+			continue
+		}
+		if l := locate(c, w); l == outside || l == unknown {
+			return true
 		}
 	}
-	w := locate(c, t)
-	return w == outside || w == unknown
+	return false
+}
+
+func inTmp(c command, path string) bool {
+	if !filepath.IsAbs(path) {
+		if c.cwd == "" {
+			return false
+		}
+		path = filepath.Join(c.cwd, path)
+	}
+	clean := filepath.Clean(path)
+	for _, tmp := range []string{"/tmp", filepath.Clean(os.TempDir())} {
+		if clean == tmp || strings.HasPrefix(clean, tmp+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // changeOutside: copying over, moving or editing files outside the work
@@ -643,33 +728,37 @@ func changeOutside(c command) bool {
 		if dir, ok := optionArg(args, "-t", "--target-directory"); ok {
 			return writesOutside(c, dir)
 		}
-		ops := operandsWithout(args, "-S", "--suffix", "-m", "--mode", "-o", "--owner", "-g", "--group")
+		ops := operandsWithout(args, true, "-t", "--target-directory", "-S", "--suffix", "-m", "--mode", "-o", "--owner", "-g", "--group")
 		return len(ops) > 1 && writesOutside(c, ops[len(ops)-1])
 	case "mv":
-		return anyOutside(operandsWithout(args, "-t", "--target-directory", "-S", "--suffix"))
+		files := operandsWithout(args, true, "-t", "--target-directory", "-S", "--suffix")
+		if dir, ok := optionArg(args, "-t", "--target-directory"); ok {
+			files = append(files, dir)
+		}
+		return anyOutside(files)
 	case "truncate":
-		return anyOutside(operandsWithout(args, "-s", "--size", "-r", "--reference"))
+		return anyOutside(operandsWithout(args, true, "-s", "--size", "-r", "--reference"))
 	case "sed":
 		if !sedInPlace(args) {
 			return false
 		}
-		files := operandsWithout(args, "-e", "--expression", "-f", "--file", "-l", "--line-length")
+		files := operandsWithout(args, true, "-e", "--expression", "-f", "--file", "-l", "--line-length")
 		if _, ok := optionArg(args, "-e", "--expression", "-f", "--file"); !ok && len(files) > 0 {
 			files = files[1:]
 		}
 		return anyOutside(files)
 	case "rsync":
-		deletes, moves := false, false
+		moves := false
 		for _, a := range args {
-			deletes = deletes || a == "--del" || strings.HasPrefix(a, "--delete")
 			moves = moves || a == "--remove-source-files"
 		}
-		ops := operandsWithout(args, rsyncValues...)
+		// rsync takes no abbreviated options: --partial is not --partial-dir.
+		ops := operandsWithout(args, false, rsyncValues...)
 		if len(ops) < 2 {
 			return false
 		}
 		dest := ops[len(ops)-1]
-		if deletes && (remote(dest) || writesOutside(c, dest)) {
+		if remote(dest) || writesOutside(c, dest) {
 			return true
 		}
 		return moves && anyOutside(ops[:len(ops)-1])
@@ -698,8 +787,10 @@ func sedInPlace(args []string) bool {
 		switch {
 		case a == "--":
 			return false
-		case strings.HasPrefix(a, "--in-place"):
-			return true
+		case strings.HasPrefix(a, "--"):
+			if name, _, _ := strings.Cut(a, "="); isOption(name, true, "--in-place") {
+				return true
+			}
 		case strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--"):
 			letters, _, _ := strings.Cut(a[1:], ".")
 			if strings.ContainsRune(letters, 'i') {
@@ -711,17 +802,18 @@ func sedInPlace(args []string) bool {
 }
 
 // optionArg returns the value of the first of the options given, written
-// apart (-t dir) or together (-tdir, --target-directory=dir).
+// apart (-t dir), together (-tdir, --target-directory=dir) or at the end of
+// a group of short options (-rt dir).
 func optionArg(args []string, names ...string) (string, bool) {
 	for i, a := range args {
 		if a == "--" {
 			break
 		}
-		if !strings.HasPrefix(a, "-") {
+		if !strings.HasPrefix(a, "-") || a == "-" {
 			continue
 		}
-		opt, value, joined := optionValue(a)
-		if !inSet(opt, names...) {
+		value, joined, ok := valueOf(a, true, names)
+		if !ok {
 			continue
 		}
 		if joined {
@@ -735,8 +827,9 @@ func optionArg(args []string, names ...string) (string, bool) {
 }
 
 // operandsWithout are the operands, skipping the word after each option of
-// valued that takes it apart.
-func operandsWithout(args []string, valued ...string) []string {
+// valued that takes it apart. gnu takes a long option by any start of its
+// name, as GNU tools do.
+func operandsWithout(args []string, gnu bool, valued ...string) []string {
 	var out []string
 	ended := false
 	for i := 0; i < len(args); i++ {
@@ -747,12 +840,39 @@ func operandsWithout(args []string, valued ...string) []string {
 		case a == "--":
 			ended = true
 		default:
-			if opt, _, joined := optionValue(a); !joined && inSet(opt, valued...) {
+			if _, joined, ok := valueOf(a, gnu, valued); ok && !joined {
 				i++
 			}
 		}
 	}
 	return out
+}
+
+// valueOf looks for one of names in an option word: --name, --name=value,
+// -Xvalue, or a short option inside a group (-rt). ok says it is there;
+// joined says its value came in the same word.
+func valueOf(a string, gnu bool, names []string) (value string, joined, ok bool) {
+	if strings.HasPrefix(a, "--") {
+		name, v, has := strings.Cut(a, "=")
+		return v, has, isOption(name, gnu, names...)
+	}
+	for j := 1; j < len(a); j++ {
+		if inSet("-"+a[j:j+1], names...) {
+			return a[j+1:], j+1 < len(a), true
+		}
+	}
+	return "", false, false
+}
+
+// isOption says the long option word opt is one of names. With gnu, a start
+// of the name is enough: --targ is --target-directory.
+func isOption(opt string, gnu bool, names ...string) bool {
+	for _, n := range names {
+		if opt == n || (gnu && len(opt) > 2 && strings.HasPrefix(n, opt)) {
+			return true
+		}
+	}
+	return false
 }
 
 func publishes(c command) bool {
@@ -816,6 +936,12 @@ var wrappers = map[string]bool{
 	"setsid": true, "unbuffer": true, "chronic": true, "flock": true,
 }
 
+// keywords open a command of their own: "then rm -rf ~" runs rm.
+var keywords = map[string]bool{
+	"if": true, "then": true, "elif": true, "else": true, "do": true,
+	"while": true, "until": true, "!": true, "coproc": true,
+}
+
 // wrapperValues are the wrapper options that take the next word as value.
 var wrapperValues = map[string][]string{
 	"env":     {"-u", "--unset", "-C", "--chdir", "-S", "--split-string"},
@@ -841,6 +967,10 @@ func unwrap(args []string, cwd string) ([]string, string) {
 	stdin := false
 	for len(args) > 0 {
 		a := args[0]
+		if keywords[a] {
+			args = args[1:]
+			continue
+		}
 		if eq := strings.IndexByte(a, '='); eq > 0 && !strings.HasPrefix(a, "-") && isName(a[:eq]) {
 			args = args[1:]
 			continue
@@ -936,6 +1066,9 @@ func parseLine(line, root string) []command {
 	return parseIn(line, root, root, 0)
 }
 
+// maxDepth is how many sh -c and eval inside each other the parser opens.
+const maxDepth = 3
+
 func parseIn(line, root, cwd string, depth int) []command {
 	var cmds []command
 	for _, seg := range split(line) {
@@ -950,6 +1083,10 @@ func parseIn(line, root, cwd string, depth int) []command {
 		prog := c.prog()
 		switch {
 		case prog == "cd" || prog == "pushd":
+			if len(c.redirects) > 0 {
+				// The redirect opens in the folder before the cd.
+				cmds = append(cmds, c)
+			}
 			ops := operands(c.args[1:])
 			switch {
 			case len(ops) == 0:
@@ -958,37 +1095,45 @@ func parseIn(line, root, cwd string, depth int) []command {
 				cwd = moveTo(cwd, ops[0])
 			}
 			continue
-		case depth < 3 && inSet(prog, "sh", "bash", "zsh", "dash", "ksh", "fish"):
-			if s, ok := shellString(c.args[1:]); ok {
-				cmds = append(cmds, parseIn(s, root, c.cwd, depth+1)...)
+		case inSet(prog, shells...):
+			if s, hasC, ok := shellString(c.args[1:]); ok && hasC {
+				if depth < maxDepth {
+					cmds = append(cmds, parseIn(s, root, c.cwd, depth+1)...)
+				} else {
+					c.deep = true
+				}
 			}
-		case depth < 3 && prog == "eval":
-			cmds = append(cmds, parseIn(strings.Join(c.args[1:], " "), root, c.cwd, depth+1)...)
+		case prog == "eval":
+			if depth < maxDepth {
+				cmds = append(cmds, parseIn(strings.Join(c.args[1:], " "), root, c.cwd, depth+1)...)
+			} else {
+				c.deep = true
+			}
 		}
 		cmds = append(cmds, c)
 	}
 	return cmds
 }
 
-// shellString is the command string of sh -c: the first word that is not an
-// option, when a short option group has the c.
-func shellString(args []string) (string, bool) {
-	hasC := false
+// shellString finds the first word of a shell's arguments that is not an
+// option: the command string when a short option group has the c (hasC),
+// the script otherwise. found is false when there is no such word.
+func shellString(args []string) (word string, hasC, found bool) {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
 		case a == "--" || a == "-":
 			if i+1 < len(args) {
-				return args[i+1], hasC
+				return args[i+1], hasC, true
 			}
-			return "", false
+			return "", hasC, false
 		case strings.HasPrefix(a, "--command="):
-			return strings.TrimPrefix(a, "--command="), true
+			return strings.TrimPrefix(a, "--command="), true, true
 		case a == "--command":
 			if i+1 < len(args) {
-				return args[i+1], true
+				return args[i+1], true, true
 			}
-			return "", false
+			return "", true, false
 		case inSet(a, "--rcfile", "--init-file", "-o", "+o", "-O", "+O"):
 			i++
 		case strings.HasPrefix(a, "--"):
@@ -997,10 +1142,10 @@ func shellString(args []string) (string, bool) {
 				hasC = true
 			}
 		default:
-			return a, hasC
+			return a, hasC, true
 		}
 	}
-	return "", false
+	return "", hasC, false
 }
 
 type segment struct {
