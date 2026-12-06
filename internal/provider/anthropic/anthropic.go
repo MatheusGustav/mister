@@ -83,6 +83,53 @@ func (c *Client) DropReasoning(m provider.Message) provider.Message {
 	return m
 }
 
+// ListModels returns the models the key may call, every page of them. Retired
+// models stay out: the API refuses requests to them.
+func (c *Client) ListModels(ctx context.Context) ([]provider.ModelInfo, error) {
+	pages := c.api.Beta.Models.ListAutoPaging(ctx, sdk.BetaModelListParams{})
+	var out []provider.ModelInfo
+	for pages.Next() {
+		m := pages.Current()
+		if m.Lifecycle == sdk.BetaModelInfoLifecycleRetired {
+			continue
+		}
+		out = append(out, modelInfo(m))
+	}
+	if err := pages.Err(); err != nil {
+		return nil, describeError(err)
+	}
+	return out, nil
+}
+
+func modelInfo(m sdk.BetaModelInfo) provider.ModelInfo {
+	effort := m.Capabilities.Effort
+	info := provider.ModelInfo{
+		ID:         m.ID,
+		Name:       m.DisplayName,
+		Deprecated: m.Lifecycle == sdk.BetaModelInfoLifecycleDeprecated,
+		Effort:     effort.Supported,
+	}
+	if !effort.Supported {
+		return info
+	}
+	levels := []struct {
+		name string
+		ok   bool
+	}{
+		{"low", effort.Low.Supported},
+		{"medium", effort.Medium.Supported},
+		{"high", effort.High.Supported},
+		{"xhigh", effort.Xhigh.Supported},
+		{"max", effort.Max.Supported},
+	}
+	for _, l := range levels {
+		if l.ok {
+			info.Efforts = append(info.Efforts, l.name)
+		}
+	}
+	return info
+}
+
 func isThinking(raw json.RawMessage) bool {
 	var head struct {
 		Type string `json:"type"`

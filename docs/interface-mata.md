@@ -175,7 +175,8 @@ Comandos:
 | `/compactar` | resume a conversa e libera contexto | |
 | `/limpar` | começa conversa nova | |
 | `/retomar` | lista de conversas anteriores | |
-| `/modelo` | modelo do host e das threads | |
+| `/modelo` | lista os modelos da chave conectada, com o do host marcado `em uso`; Enter troca o modelo do host na sessão aberta | |
+| `/esforco` | lista os níveis de esforço que o modelo do host aceita, com o atual marcado `em uso`; Enter troca | |
 | `/custo` | tokens, cache e gasto da sessão | |
 | `/tema` | troca o tema (por ora só Mata) | |
 | `/config` | ajustes | |
@@ -197,7 +198,7 @@ Aceitar nomes sem acento e com acento (`/memoria` e `/memória`).
 
 ## 10. Ajuda (tela C6) e início (tela C7)
 
-**Ajuda** (`?` com o campo vazio, ou `/ajuda`): dois blocos `s1` lado a lado com a tabela da seção 11, agrupada em Conversa, No começo da linha, Threads, Memória e Modo. `?` ou Esc fecha.
+**Ajuda** (`?` com o campo vazio, ou `/ajuda`): dois blocos `s1` lado a lado com a tabela da seção 11, agrupada em Conversa, No começo da linha, Threads, Memória, Modo e Modelo. `?` ou Esc fecha.
 
 **Início** (ao abrir, antes da primeira mensagem):
 
@@ -391,7 +392,10 @@ Tomadas no branch `interface`, sem o dono por perto. Cada uma é fácil de rever
 
 - `/print url tamanho` pede o print ao host, que usa a ferramenta dele.
 - `/compactar` só explica: a compactação já é automática, e forçar de fora pediria mexer no laço do agente.
-- `/papel` e `/modelo` informam; trocar pede abrir com `--agente` ou `--modelo`.
+- `/papel` informa; trocar o papel pede abrir com `--agente`.
+- `/modelo` pergunta ao provedor, fora do laço da tela, os modelos que a chave alcança (flash `consultando os modelos…`). Entram os ativos e os descontinuados, estes com `(descontinuado)` na descrição; os aposentados ficam de fora. A gaveta mostra o id do modelo e o nome, com o do host marcado `em uso` e já escolhido. Enter troca o modelo do host a partir do próximo pedido ao provedor, mesmo no meio de um turno, e o host recebe na mensagem seguinte o aviso `o usuário trocou o seu modelo para X (esforço Y)`. As threads continuam com o modelo que o host escolhe ao delegar. Se a consulta falha (sem rede, chave inválida), um flash diz o erro e que o host continua com o modelo atual. Provedor que não lista os modelos: o `/modelo` mostra o modelo do host e manda abrir com `--modelo`.
+- `/esforco` (ou `/esforço`) lista só os níveis que o modelo do host aceita, segundo a última lista do `/modelo` (o primeiro `/esforco` da sessão consulta o provedor). Modelo sem nível de esforço: um flash diz isso. Se o modelo escolhido no `/modelo` não aceita o esforço atual, o esforço volta ao do papel do host, ou ao padrão do modelo quando o novo também não aceita esse, e um flash avisa.
+- O modelo e o esforço escolhidos ficam gravados só na sessão aberta e voltam quando ela é retomada; `--modelo` na retomada vence o gravado. Sessão nova usa o padrão da configuração.
 - `/custo` mostra tokens e cache, sem dinheiro: o preço muda com o modelo e o provedor.
 - `#` e `/lembrar` gravam com autor "você"; o título é feito das 6 primeiras palavras.
 - `!comando` roda `bash -c` na pasta do projeto por até 2 minutos, do mesmo jeito que o terminal do agente (o tempo esgotado derruba também os processos filhos, e a saída tem teto), sem passar pelas regras (quem digitou é o usuário). A saída vai ao host junto com a próxima mensagem.

@@ -5,6 +5,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"slices"
 )
 
 type Role string
@@ -179,4 +180,34 @@ type Provider interface {
 type ReasoningDropper interface {
 	// DropReasoning returns the message without its reasoning blocks.
 	DropReasoning(m Message) Message
+}
+
+// ModelInfo describes one model the provider offers.
+type ModelInfo struct {
+	ID string
+	// Name is the name the provider shows for the model.
+	Name string
+	// Deprecated marks a model still callable but on its way out.
+	Deprecated bool
+	// Effort says whether the model takes an effort level at all; Efforts are
+	// the levels it accepts, weakest first.
+	Effort  bool
+	Efforts []string
+}
+
+// AcceptsEffort reports whether a request to this model may carry the effort
+// level. The empty level means no level, which every model accepts.
+func (m ModelInfo) AcceptsEffort(effort string) bool {
+	if effort == "" {
+		return true
+	}
+	return m.Effort && slices.Contains(m.Efforts, effort)
+}
+
+// ModelLister is implemented by a provider that can list the models the
+// connected key may use.
+type ModelLister interface {
+	// ListModels returns the models that still answer, newest first as the
+	// provider sends them. Retired models stay out.
+	ListModels(ctx context.Context) ([]ModelInfo, error)
 }

@@ -243,15 +243,11 @@ func runSession(cmd *cobra.Command, deps Deps, opts chatOptions, screen bool) (t
 	if err != nil {
 		return tui.Result{}, err
 	}
-	// A resumed session keeps the agent and the model it started with, unless
-	// the flags ask for others.
-	if saved != nil {
-		if opts.role == "" {
-			opts.role = saved.Host.Role
-		}
-		if opts.model == "" {
-			opts.model = saved.Host.Model
-		}
+	// A resumed session keeps the agent it started with, unless the flags ask
+	// for another. Its model and effort level come back in Resume, where a
+	// --modelo given now still wins.
+	if saved != nil && opts.role == "" {
+		opts.role = saved.Host.Role
 	}
 	store := agent.OpenStore(home.SessionsDir(), sessionID)
 	past := memory.OpenSessions(home.SessionsDir(), local, embed.SessionThreshold, sessionID)

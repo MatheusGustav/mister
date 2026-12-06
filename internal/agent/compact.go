@@ -27,8 +27,11 @@ func (a *Agent) needsCompaction() bool {
 // end. The preamble and a pending user message stay word for word. With
 // resume, the agent is in the middle of a task and is told to carry on.
 func (a *Agent) compact(ctx context.Context, resume bool) error {
-	history := a.snapshot()
-	req := a.request(append(history, provider.UserText(compactPrompt)))
+	req, err := a.request(provider.UserText(compactPrompt))
+	if err != nil {
+		return err
+	}
+	history := req.Messages[:len(req.Messages)-1]
 	req.OnText, req.OnWebSearch = nil, nil
 	resp, err := a.provider.Complete(ctx, req)
 	if err != nil {
@@ -41,8 +44,8 @@ func (a *Agent) compact(ctx context.Context, resume bool) error {
 	}
 
 	var text strings.Builder
-	if a.set.Preamble != "" {
-		text.WriteString(a.set.Preamble)
+	if preamble := a.preamble(); preamble != "" {
+		text.WriteString(preamble)
 		text.WriteString("\n\n")
 	}
 	text.WriteString(compactHeader)

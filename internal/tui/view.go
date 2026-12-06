@@ -261,6 +261,8 @@ func (m *Model) viewFooter() string {
 		} else {
 			hints = []hint{{"↑↓", "escolher"}, {"enter", "responde"}, {"esc", "dispensa"}}
 		}
+	case m.drawer.open && (m.drawer.kind == drawerModels || m.drawer.kind == drawerEfforts):
+		hints = []hint{{"↑↓", "escolher"}, {"enter", "troca"}, {"esc", "fecha"}}
 	case m.drawer.open:
 		hints = []hint{{"↑↓", "escolher"}, {"tab", "completar"}, {"enter", "executar"}, {"esc", "fecha"}}
 	case m.screen == scrThread:
@@ -434,6 +436,13 @@ func (m *Model) viewDrawer() []string {
 		rows = append(rows, m.drawerItems(w)...)
 	case drawerSessions:
 		rows = append(rows, row{left: []seg{sg("Conversas anteriores", bold(palette.ouro))}, right: []seg{sg("enter retoma", fg(palette.apagadoS3))}})
+		rows = append(rows, m.drawerItems(w)...)
+	case drawerModels:
+		rows = append(rows, row{left: []seg{sg("Modelo do host", bold(palette.ouro))}, right: []seg{sg(fmt.Sprintf("%d modelos · enter troca", d.total), fg(palette.apagadoS3))}})
+		rows = append(rows, m.drawerItems(w)...)
+	case drawerEfforts:
+		model, _ := m.opts.Runtime.HostModel()
+		rows = append(rows, row{left: []seg{sg("Esforço do host", bold(palette.ouro))}, right: []seg{sg(model+" · enter troca", fg(palette.apagadoS3))}})
 		rows = append(rows, m.drawerItems(w)...)
 	}
 	if len(d.items) == 0 {
@@ -802,6 +811,9 @@ var helpGroups = []struct {
 	{"Modo", [][2]string{
 		{"shift+tab", "automático ↔ permissão"}, {"enter · esc", "aprova · nega um pedido de permissão"},
 	}},
+	{"Modelo", [][2]string{
+		{"/modelo", "troca o modelo do host"}, {"/esforco", "troca o esforço do host"},
+	}},
 }
 
 func (m *Model) viewHelp(height int) []string {
@@ -824,7 +836,7 @@ func (m *Model) viewHelp(height int) []string {
 		return rows
 	}
 	left := build([]int{0, 1})
-	right := build([]int{2, 3, 4})
+	right := build([]int{2, 3, 4, 5})
 	for len(left) < len(right) {
 		left = append(left, row{})
 	}

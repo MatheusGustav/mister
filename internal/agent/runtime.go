@@ -53,6 +53,7 @@ type Options struct {
 	// now, and the thread waits in line.
 	RoomForThread func(need uint64) error
 	// HostRole and HostModel override the defaults ("host" and the role's model).
+	// A HostModel also wins over the model saved with a resumed session.
 	HostRole  string
 	HostModel string
 	Now       func() time.Time
@@ -74,6 +75,11 @@ type Runtime struct {
 	// free when it starts a thread. Taken before mu, never after.
 	pumpMu     sync.Mutex
 	retryEvery time.Duration
+
+	// hostInRepo and hostDay rebuild the host's preamble when its model
+	// changes. Set once, in NewRuntime.
+	hostInRepo bool
+	hostDay    time.Time
 
 	// askMu guards questioner, the screen that asks the user (perguntar_usuario).
 	askMu      sync.RWMutex
@@ -160,7 +166,8 @@ func NewRuntime(ctx context.Context, opts Options) (*Runtime, error) {
 	}
 	meta := AgentMeta{ID: HostID, Role: r.Name, Model: opts.Config.Model(model), Effort: r.Effort,
 		Root: opts.Project, Branch: currentBranch(ctx, opts.Project), Status: StatusIdle}
-	preamble := hostPreamble(meta, meta.Branch != "" || isGitRepo(ctx, opts.Project), opts.Now())
+	rt.hostInRepo, rt.hostDay = meta.Branch != "" || isGitRepo(ctx, opts.Project), opts.Now()
+	preamble := hostPreamble(meta, rt.hostInRepo, rt.hostDay)
 	host, err := rt.newAgent(meta, r, preamble, rt.hostNotices)
 	if err != nil {
 		return nil, err
@@ -272,7 +279,7 @@ func (rt *Runtime) Send(ctx context.Context, input string) (string, error) {
 	})
 	header := ""
 	if first {
-		header = rt.host.set.Preamble
+		header = rt.host.preamble()
 	}
 	answer, err := rt.host.RunWith(ctx, header, input)
 	if saveErr := rt.saveMeta(); err == nil && saveErr != nil {
@@ -312,6 +319,23 @@ func (rt *Runtime) Resume(meta SessionMeta) error {
 	}
 	if err := rt.host.Restore(history, meta.Host.Stats); err != nil {
 		return err
+	}
+	// The model and the effort level the session had come back with it,
+	// unless a model was asked for when the program opened: that wish is newer.
+	// The host already knows its model from the conversation; a model asked
+	// for that differs is told, and the reasoning of the saved model leaves
+	// the history before the first request.
+	if meta.Host.Model != "" {
+		rt.host.reasoningFrom(meta.Host.Model)
+		if rt.opts.HostModel == "" {
+			rt.setHostModel(meta.Host.Model, meta.Host.Effort, false)
+		} else {
+			rt.locked(func() {
+				if rt.hostMeta.Model != meta.Host.Model {
+					rt.tellHostModelLocked()
+				}
+			})
+		}
 	}
 	rt.locked(func() {
 		rt.created = meta.Created
@@ -378,21 +402,7 @@ func (rt *Runtime) Resume(meta SessionMeta) error {
 // prompt or tools changed since it was written: the provider refuses to read
 // that reasoning back. The agent carries on with the rules of today.
 func (rt *Runtime) forget(id string, history []provider.Message) ([]provider.Message, error) {
-	dropper, ok := rt.opts.Provider.(provider.ReasoningDropper)
-	if !ok {
-		return history, nil
-	}
-	kept := make([]provider.Message, 0, len(history))
-	dropped := false
-	for _, m := range history {
-		clean := dropper.DropReasoning(m)
-		if len(clean.Blocks) != len(m.Blocks) {
-			dropped = true
-		}
-		if len(clean.Blocks) > 0 {
-			kept = append(kept, clean)
-		}
-	}
+	kept, _, dropped := withoutReasoning(rt.opts.Provider, history, -1)
 	if !dropped {
 		return history, nil
 	}

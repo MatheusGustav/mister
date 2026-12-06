@@ -70,15 +70,10 @@ func newSession(t *testing.T, cfg config.Config, host, threads func(n int, req p
 	return newSessionAt(t, newProject(t), cfg, host, threads)
 }
 
-// newSessionAt is newSession with the session open at project, which does not
-// have to be a git repository. The rules of another repository come from its
-// AGENTS.md, as in the command line.
-func newSessionAt(t *testing.T, project string, cfg config.Config, host, threads func(n int, req provider.Request) (*provider.Response, error)) *session {
+// sessionTools returns a new registry with the tools of newSession, for a
+// runtime that has to keep the same prefix.
+func sessionTools(t *testing.T) *tool.Registry {
 	t.Helper()
-	roles, err := role.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
 	registry := tool.NewRegistry()
 	tools := append(tool.FileTools(), tool.SearchTools("", nil)...)
 	tools = append(tools, tool.ShellTools(tool.DefaultShellLimits())...)
@@ -92,6 +87,19 @@ func newSessionAt(t *testing.T, project string, cfg config.Config, host, threads
 	if err := registry.Register(tools...); err != nil {
 		t.Fatal(err)
 	}
+	return registry
+}
+
+// newSessionAt is newSession with the session open at project, which does not
+// have to be a git repository. The rules of another repository come from its
+// AGENTS.md, as in the command line.
+func newSessionAt(t *testing.T, project string, cfg config.Config, host, threads func(n int, req provider.Request) (*provider.Response, error)) *session {
+	t.Helper()
+	roles, err := role.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := sessionTools(t)
 	store := OpenStore(t.TempDir(), "sessao-teste")
 
 	var mu sync.Mutex

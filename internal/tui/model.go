@@ -16,6 +16,7 @@ import (
 	"github.com/MatheusGustav/mister/internal/agent"
 	"github.com/MatheusGustav/mister/internal/memory"
 	"github.com/MatheusGustav/mister/internal/permission"
+	"github.com/MatheusGustav/mister/internal/provider"
 	"github.com/MatheusGustav/mister/internal/tool"
 )
 
@@ -129,6 +130,10 @@ type Model struct {
 	memUsed, memLimit uint64
 	noteCount         int
 	recent            []agent.SessionMeta
+
+	// models is the last list of models of /modelo: /esforco reads the
+	// levels of the host's model in it.
+	models []provider.ModelInfo
 
 	bannerCols int
 	bannerArt  []string
@@ -293,6 +298,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case toldMsg:
 		m.told(msg)
 		return m, nil
+	case modelsMsg:
+		m.modelsListed(msg)
+		return m, nil
 	}
 	return m, nil
 }
@@ -351,6 +359,13 @@ func (m *Model) refreshThreads() {
 func (m *Model) setFlash(text string, d time.Duration) {
 	m.flash = text
 	m.flashUntil = time.Now().Add(d)
+}
+
+// info writes a notice of the interface in the host's conversation.
+func (m *Model) info(text string) {
+	m.started = true
+	m.screen = scrConversa
+	m.conv(agent.HostID).add(&entry{kind: eNotice, at: time.Now(), text: text})
 }
 
 // notice handles what the agents report: a thread that ends, a question.

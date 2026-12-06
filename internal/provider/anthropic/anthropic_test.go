@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -715,5 +716,81 @@ func TestClient_Complete_CancelIsNotAStall(t *testing.T) {
 	}
 	if calls.Load() != 1 {
 		t.Errorf("cancelado não deve pedir de novo: %d pedidos", calls.Load())
+	}
+}
+
+// modelJSON is one model of the listing, as the API sends it.
+func modelJSON(id, name, lifecycle string, effort map[string]bool) string {
+	levels := `"supported":false`
+	if effort != nil {
+		levels = `"supported":true`
+		for _, l := range []string{"low", "medium", "high", "xhigh", "max"} {
+			levels += fmt.Sprintf(`,%q:{"supported":%t}`, l, effort[l])
+		}
+	}
+	return fmt.Sprintf(`{"id":%q,"display_name":%q,"lifecycle":%q,"type":"model","created_at":"2026-01-01T00:00:00Z","capabilities":{"effort":{%s}}}`,
+		id, name, lifecycle, levels)
+}
+
+func TestClient_ListModels(t *testing.T) {
+	t.Parallel()
+	var (
+		mu     sync.Mutex
+		cursor []string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/models" {
+			http.Error(w, "inesperado: "+r.Method+" "+r.URL.Path, http.StatusNotFound)
+			return
+		}
+		after := r.URL.Query().Get("after_id")
+		mu.Lock()
+		cursor = append(cursor, after)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch after {
+		case "":
+			_, _ = fmt.Fprintf(w, `{"data":[%s,%s],"has_more":true,"first_id":"novo","last_id":"velho"}`,
+				modelJSON("novo", "Novo 5", "active", map[string]bool{"low": true, "medium": true, "high": true, "xhigh": true, "max": true}),
+				modelJSON("velho", "Velho 4", "deprecated", map[string]bool{"low": true, "high": true}))
+		case "velho":
+			_, _ = fmt.Fprintf(w, `{"data":[%s,%s],"has_more":false,"first_id":"aposentado","last_id":"sem-esforco"}`,
+				modelJSON("aposentado", "Aposentado 3", "retired", map[string]bool{"low": true}),
+				modelJSON("sem-esforco", "Sem Esforço", "active", nil))
+		default:
+			http.Error(w, "cursor inesperado "+after, http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	client := NewWithOptions(option.WithBaseURL(srv.URL), option.WithAPIKey("chave-de-teste"), option.WithMaxRetries(0))
+
+	var lister provider.ModelLister = client
+	got, err := lister.ListModels(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []provider.ModelInfo{
+		{ID: "novo", Name: "Novo 5", Effort: true, Efforts: []string{"low", "medium", "high", "xhigh", "max"}},
+		{ID: "velho", Name: "Velho 4", Deprecated: true, Effort: true, Efforts: []string{"low", "high"}},
+		{ID: "sem-esforco", Name: "Sem Esforço"},
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("modelos =\n%+v\nquero\n%+v", got, want)
+	}
+	if fmt.Sprint(cursor) != fmt.Sprint([]string{"", "velho"}) {
+		t.Errorf("as páginas deveriam vir em ordem pelo cursor: %q", cursor)
+	}
+	if got[1].AcceptsEffort("medium") || !got[1].AcceptsEffort("high") || !got[2].AcceptsEffort("") || got[2].AcceptsEffort("low") {
+		t.Errorf("AcceptsEffort não bate com os níveis: %+v", got)
+	}
+}
+
+func TestClient_ListModels_APIError(t *testing.T) {
+	t.Parallel()
+	api := &fakeAPI{status: http.StatusUnauthorized}
+	_, err := api.client(t).ListModels(context.Background())
+	want := "a anthropic recusou a chave (HTTP 401): confira " + APIKeyEnv + ": invalid x-api-key (pedido req_teste)"
+	if err == nil || err.Error() != want {
+		t.Errorf("erro = %v\nquero %s", err, want)
 	}
 }

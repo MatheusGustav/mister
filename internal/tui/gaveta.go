@@ -33,7 +33,8 @@ var commands = []command{
 	{name: "/compactar", desc: "resumir a conversa e liberar contexto"},
 	{name: "/limpar", desc: "conversa nova"},
 	{name: "/retomar", desc: "voltar a uma conversa anterior"},
-	{name: "/modelo", desc: "modelo do host e das threads"},
+	{name: "/modelo", desc: "trocar o modelo do host"},
+	{name: "/esforco", desc: "trocar o esforço do host", aliases: []string{"/esforço"}},
 	{name: "/custo", desc: "tokens, cache e gasto"},
 	{name: "/tema", desc: "trocar o visual"},
 	{name: "/config", desc: "ajustes"},
@@ -47,7 +48,15 @@ const (
 	drawerCommands drawerKind = iota
 	drawerFiles
 	drawerSessions
+	drawerModels
+	drawerEfforts
 )
+
+// picker says the drawer is a list to choose from, opened by a command: what
+// is typed does not filter or close it.
+func (k drawerKind) picker() bool {
+	return k == drawerSessions || k == drawerModels || k == drawerEfforts
+}
 
 // item is a line of the drawer.
 type item struct {
@@ -78,7 +87,7 @@ func (d *drawer) close() {
 
 // sync opens, filters or closes the drawer from what the field holds.
 func (d *drawer) sync(m *Model) {
-	if d.open && d.kind == drawerSessions {
+	if d.open && d.kind.picker() {
 		return
 	}
 	text := m.ed.Value()
@@ -290,6 +299,14 @@ func (m *Model) drawerKey(k string) (bool, tea.Cmd) {
 			d.close()
 			m.result = Result{Action: "retomar", Session: it.value}
 			return true, m.quit()
+		case drawerModels:
+			d.close()
+			m.pickModel(it.value)
+			return true, nil
+		case drawerEfforts:
+			d.close()
+			m.pickEffort(it.value)
+			return true, nil
 		}
 	}
 	return false, nil
@@ -366,12 +383,7 @@ func (m *Model) command(text string) tea.Cmd {
 	args := fields[1:]
 	name = commandByPrefix(name)
 	m.drawer.used(name)
-	host := m.conv(agent.HostID)
-	info := func(text string) {
-		m.started = true
-		m.screen = scrConversa
-		host.add(&entry{kind: eNotice, at: time.Now(), text: text})
-	}
+	info := m.info
 	rt := m.opts.Runtime
 	switch name {
 	case "/fila":
@@ -439,12 +451,12 @@ func (m *Model) command(text string) tea.Cmd {
 	case "/retomar":
 		m.openSessions()
 	case "/modelo":
-		meta, _ := rt.HostInfo()
-		lines := []string{fmt.Sprintf("host: %s (papel %s)", meta.Model, meta.Role)}
-		for _, t := range m.threads {
-			lines = append(lines, fmt.Sprintf("thread %d %s: %s", t.Number, t.ID, t.Status))
+		return m.listModels(name)
+	case "/esforco":
+		if m.models == nil {
+			return m.listModels(name)
 		}
-		info(strings.Join(lines, "\n") + "\nPara trocar o modelo do host, abra o Mister com --modelo <nome>.")
+		m.openEfforts()
 	case "/custo":
 		info(m.costReport())
 	case "/tema":

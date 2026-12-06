@@ -65,8 +65,10 @@ type Hooks struct {
 	OnRecall func(agentID string, names []string)
 }
 
-// Settings is everything fixed about an agent for the whole session. System,
-// Tools and Model form the cached prefix of every request and never change.
+// Settings describes an agent. System and Tools form the cached prefix of
+// every request and never change. Model, Effort and Preamble change when the
+// user picks another model for the host in the open session: once the agent
+// exists, they are read and written only under Agent.mu (see SetModel).
 type Settings struct {
 	ID     string
 	Model  string
@@ -127,6 +129,9 @@ type Agent struct {
 	unsent *unsent
 	// carry are the notices of a message taken back: they go with the next one.
 	carry []provider.Block
+	// reasoningModel is the model that wrote the reasoning in the history.
+	// The provider refuses to read it back to another model.
+	reasoningModel string
 
 	// inbox holds what the user wrote straight to this agent while it works:
 	// it goes in at the next pause between tools. inboxMu is taken alone,
@@ -164,6 +169,8 @@ func New(set Settings, deps Deps) *Agent {
 		hooks:    deps.Hooks,
 		notices:  deps.Notices,
 		recall:   deps.Recall,
+
+		reasoningModel: set.Model,
 	}
 	if a.env != nil {
 		a.env.ChildMem = a.recordChildMem
@@ -481,15 +488,57 @@ func clip(text string, limit int) string {
 	return text
 }
 
-func (a *Agent) request(messages []provider.Message) provider.Request {
-	req := provider.Request{
-		Model:     a.set.Model,
-		Effort:    a.set.Effort,
-		MaxTokens: a.set.MaxTokens,
-		System:    a.set.System,
-		Tools:     a.set.Tools,
-		WebSearch: a.set.WebSearch,
-		Messages:  messages,
+// Model returns the model and the effort level of the agent's next request.
+func (a *Agent) Model() (model, effort string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.set.Model, a.set.Effort
+}
+
+// SetModel changes the model, the effort level and the preamble (which names
+// the model) from the next request on, even in the middle of a turn. With
+// another model, the reasoning of the old one leaves the history then.
+func (a *Agent) SetModel(model, effort, preamble string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.set.Model, a.set.Effort, a.set.Preamble = model, effort, preamble
+}
+
+// preamble is the text that opens the agent's first message and stays word
+// for word through a compaction.
+func (a *Agent) preamble() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.set.Preamble
+}
+
+// request builds the next request: the history, then the extra messages. The
+// history, the model and the effort level are read together, so a switch of
+// model in the middle of a turn never mixes them. The reasoning another model
+// wrote leaves the history first, and the history on disk is rewritten.
+func (a *Agent) request(extra ...provider.Message) (provider.Request, error) {
+	var (
+		req     provider.Request
+		cleaned []provider.Message
+	)
+	a.locked(func() {
+		cleaned = a.dropStaleReasoningLocked()
+		messages := make([]provider.Message, 0, len(a.history)+len(extra))
+		messages = append(append(messages, a.history...), extra...)
+		req = provider.Request{
+			Model:     a.set.Model,
+			Effort:    a.set.Effort,
+			MaxTokens: a.set.MaxTokens,
+			System:    a.set.System,
+			Tools:     a.set.Tools,
+			WebSearch: a.set.WebSearch,
+			Messages:  messages,
+		}
+	})
+	if cleaned != nil && a.journal != nil {
+		if err := a.journal.Reset(cleaned); err != nil {
+			return provider.Request{}, fmt.Errorf("gravando o histórico sem o raciocínio do modelo anterior: %w", err)
+		}
 	}
 	if a.hooks.OnText != nil {
 		req.OnText = func(delta string) { a.hooks.OnText(a.set.ID, delta) }
@@ -500,13 +549,16 @@ func (a *Agent) request(messages []provider.Message) provider.Request {
 			a.hooks.OnToolCall(a.set.ID, tool.Call{Name: WebSearchTool, Input: input})
 		}
 	}
-	return req
+	return req, nil
 }
 
 // complete asks for the next answer. The provider's own searches end with
 // it, so they get their result then.
 func (a *Agent) complete(ctx context.Context) (*provider.Response, error) {
-	req := a.request(a.snapshot())
+	req, err := a.request()
+	if err != nil {
+		return nil, err
+	}
 	var searches []tool.Call
 	if show := req.OnWebSearch; show != nil && a.hooks.OnToolResult != nil {
 		req.OnWebSearch = func(input json.RawMessage) {
