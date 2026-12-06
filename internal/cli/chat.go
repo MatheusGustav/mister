@@ -23,6 +23,7 @@ import (
 	"github.com/MatheusGustav/mister/internal/config"
 	"github.com/MatheusGustav/mister/internal/embed"
 	"github.com/MatheusGustav/mister/internal/memory"
+	"github.com/MatheusGustav/mister/internal/permission"
 	"github.com/MatheusGustav/mister/internal/ram"
 	"github.com/MatheusGustav/mister/internal/role"
 	"github.com/MatheusGustav/mister/internal/safe"
@@ -200,6 +201,10 @@ func runChat(cmd *cobra.Command, deps Deps, opts chatOptions) error {
 		return err
 	}
 
+	// Automatic mode with the fixed rules. The line chat has no way to ask,
+	// so what a rule catches is refused there; the full-screen chat asks.
+	gate := permission.NewGate(permission.DefaultRules())
+
 	sessionID, saved, err := pickSession(home, project, opts)
 	if err != nil {
 		return err
@@ -231,7 +236,7 @@ func runChat(cmd *cobra.Command, deps Deps, opts chatOptions) error {
 		Config:        cfg,
 		Provider:      prov,
 		Registry:      registry,
-		Authorize:     tool.AllowAll,
+		Authorize:     gate.Authorize,
 		Roles:         roles,
 		Store:         store,
 		SessionID:     sessionID,
