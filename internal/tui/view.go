@@ -24,7 +24,6 @@ func (m *Model) View() tea.View {
 	if !plain {
 		v.BackgroundColor = colorOf(palette.chao)
 	}
-	v.KeyboardEnhancements.ReportAlternateKeys = true
 	return v
 }
 
@@ -57,11 +56,15 @@ func (m *Model) render() string {
 		work = []string{l}
 	}
 	var over []string
+	if m.screen == scrThread {
+		// The strip of threads stays above the field.
+		over = append(over, blank(w), m.threadStrip())
+	}
 	switch {
 	case m.perm != nil:
-		over = m.viewPerm()
+		over = append(over, m.viewPerm()...)
 	case m.drawer.open:
-		over = m.viewDrawer()
+		over = append(over, m.viewDrawer()...)
 	}
 	middle := h - len(top) - len(field) - len(foot) - len(work) - len(over)
 	if middle < 3 {
@@ -264,10 +267,6 @@ func (m *Model) viewConversation(id string, height int) []string {
 			all = append(all, blank(w))
 		}
 		all = append(all, e.render(w, m.expanded, m.tick)...)
-	}
-	if id != agent.HostID {
-		all = append(all, blank(w))
-		all = append(all, m.threadStrip())
 	}
 	maxScroll := max(len(all)-height, 0)
 	m.scroll = min(m.scroll, maxScroll)

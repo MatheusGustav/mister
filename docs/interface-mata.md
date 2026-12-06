@@ -1,0 +1,345 @@
+# Mister — especificação da interface "Mata"
+
+Especificação para implementar a interface de terminal do Mister em Go, com Bubble Tea, Lip Gloss e Bubbles (v2). Este arquivo é autossuficiente: quem implementa não precisa ver os desenhos, mas eles existem (telas C1 a C7 do canvas "Mister — interface Mata") e valem como referência visual quando houver dúvida.
+
+Onde este documento e o código atual do Mister discordarem sobre o que o agente *faz* (fila, memória, papéis), vale o código. Este documento decide só o que aparece na tela e como se opera. A exceção é a seção 15: ali estão as mudanças no agente que esta interface pede e que o dono já aprovou.
+
+## 1. Princípios
+
+1. **Sem bordas.** Nada de caracteres de moldura. O que separa as coisas são blocos de cor de fundo em camadas e linhas em branco.
+2. **Cor é estado.** Cada cor tem um papel fixo (seção 2). Nunca usar cor como enfeite, e nunca depender só da cor: todo estado tem também um glifo e uma palavra.
+3. **Uma coluna.** A conversa ocupa a largura toda. Threads, memória e ajuda são telas inteiras que substituem a conversa, não painéis laterais.
+4. **Nada pisca nem pula.** A barra de cima, o campo e o rodapé ficam sempre no mesmo lugar. Só o miolo rola.
+5. **O rodapé sempre mostra as teclas que valem agora.**
+6. **Tudo é grade de caracteres.** Truecolor, Unicode comum, sem imagens e sem depender de fonte especial (nada de Nerd Font ou Powerline).
+
+## 2. Cores
+
+| Nome | Hex | Uso |
+|---|---|---|
+| `chao` | `#0E1814` | fundo da tela |
+| `s1` | `#16241E` | barra de cima, cartão de ferramentas, cartão de thread, blocos de lista |
+| `s2` | `#1F3129` | mensagem do usuário, campo de texto, painel de detalhe |
+| `s3` | `#2A4136` | item escolhido, gaveta de comandos, fundo de etiqueta neutra |
+| `fila` | `#121E19` | cartão de thread na fila (mais apagado que `s1`) |
+| `texto` | `#E4ECDF` | texto normal |
+| `apagado` | `#94AB9E` | texto secundário sobre `chao`, `s1`, `s2`, `fila` |
+| `apagado-s3` | `#A9BDB1` | texto secundário sobre `s3` (o `apagado` não tem contraste suficiente ali) |
+| `ouro` | `#E9C46A` | marca, foco, cursor, memória, item escolhido em menu, aviso de limite |
+| `folha` | `#A2D892` | sucesso, linhas adicionadas, etiqueta do Mister |
+| `coral` | `#F4967A` | erro, thread que caiu, linhas removidas |
+| `ceu` | `#8BCFE0` | em andamento, etiqueta do usuário e de thread |
+| `diff-menos` | `#3A2420` | fundo da linha removida |
+| `diff-mais` | `#1E3A26` | fundo da linha adicionada |
+
+Texto sobre etiqueta colorida (`ouro`, `folha`, `coral`, `ceu`) é sempre `chao` em negrito.
+
+Degradação: com perfil de 256 ou 16 cores, deixar o rebaixamento automático do Bubble Tea v2 agir. Com `NO_COLOR`, os blocos somem; por isso todo bloco precisa continuar legível só com as linhas em branco e as etiquetas entre colchetes (`[você]`, `[ok editar]`).
+
+O tema é escuro e pinta o próprio fundo (`tea.View.BackgroundColor`), então não depende do tema do terminal.
+
+## 3. Grade e espaçamento
+
+- Margem lateral da tela: 2 colunas. Dentro de um bloco: mais 2 colunas.
+- Entre blocos: exatamente 1 linha em branco.
+- **Respiro de meia linha.** Todo bloco tem meia linha de fundo acima e abaixo do texto. Implementar com meios-blocos: uma linha de `▄` (cor do bloco sobre a cor de trás) antes, e uma de `▀` depois. Se der problema em algum terminal, o plano B aceito é trocar por uma linha inteira de respiro em cima e em baixo.
+- Tamanho mínimo suportado: 80×24. Abaixo disso, mostrar só "terminal pequeno demais (mínimo 80×24)".
+- Largura: o texto da conversa quebra na largura disponível; não centralizar nem limitar.
+
+## 4. Glifos
+
+`◈` marca · `›` campo · `◉` em andamento · `◇` memória consultada e fila · `◆` memória gravada · `✓` concluído · `✗` erro · `●` item de lista · `█` barra · `▁▂▃▄▅▆▇` gráfico de atividade · `…` reticências · `−` e `+` no diff.
+
+"Em andamento" anima alternando `◉` e `○` a cada 500 ms (um único tique global, não um por componente).
+
+## 5. Esqueleto de toda tela
+
+```
+ ◈ mister   ~/dev/painel  master                    sonnet-5.5 · contexto 38% · cache 91%     <- barra (s1)
+
+ (miolo que rola)
+
+ ◉ trabalhando · 48 s · esc para parar                                                        <- só quando há trabalho
+ › Escreva ao Mister…                                                                         <- campo (s2)
+ / comandos   @ arquivo   # lembrar   ! terminal   ? ajuda          threads 0 de 10 · ctrl+t  <- rodapé
+```
+
+- **Barra:** etiqueta ` ◈ mister ` (ouro), pasta, branch (folha); à direita modelo, uso de contexto e taxa de cache. Nas telas internas, o lugar da pasta mostra onde se está: `memória`, `ajuda`, `threads › 1 rotas-api`.
+- **Linha de trabalho:** aparece só enquanto o host trabalha; mostra o tempo e lembra do Esc.
+- **Campo:** cresce até 6 linhas, depois rola por dentro. Texto de ajuda quando vazio: "Escreva ao Mister…".
+- **Rodapé:** esquerda = teclas do contexto atual; direita = resumo das threads (`threads 6 de 10 · fila 2 · ctrl+t`). O modo atual aparece na barra: `modo permissão` em apagado ou `modo automático` em ouro.
+
+## 6. Conversa (tela C1)
+
+Peças, na ordem em que aparecem:
+
+- **Mensagem do usuário:** bloco `s2`. Linha 1: etiqueta ` você ` (ceu) e a hora em apagado. Depois o texto.
+- **Memória consultada:** linha solta, sem bloco: etiqueta ` ◇ lembrou ` (ouro sobre s3), o texto da memória em itálico, e em apagado `· gravada em 12 nov · afinidade 0,87`. Quando o Mister grava: ` ◆ gravou ` (folha sobre s3) e o texto.
+- **Resposta do host:** sem bloco, sobre o chão, recuada 2 colunas. Linha 1: etiqueta ` mister ` (folha) e a hora. Markdown renderizado:
+  - títulos: negrito em ouro, sem `#`;
+  - listas: `●` em folha;
+  - código na linha: fundo `s1`, texto ouro, um espaço de cada lado;
+  - bloco de código: bloco `s1` com a linguagem em apagado no canto direito da primeira linha;
+  - negrito e itálico normais; links sublinhados em ceu.
+- **Streaming:** o texto chega aos poucos com um cursor de bloco ouro no fim. Renderizar o markdown do que já chegou a cada atualização; um bloco de código ainda aberto aparece como código até fechar. Limitar a redesenho a no máximo 30 vezes por segundo.
+- **Cartão de ferramentas:** um bloco `s1` por rajada de ferramentas seguidas. Cada ferramenta ocupa uma linha:
+  - esquerda: etiqueta de estado + nome (` ◉ print `, ` ✓ editar `, ` ✗ terminal `) e o alvo (comando, arquivo, URL);
+  - direita: resultado curto (`4,2 s`, `+3 −1`, `184 KB`, `tirando…`).
+  - `editar` mostra o diff logo abaixo: número da linha em apagado, `−` em coral sobre `diff-menos`, `+` em folha sobre `diff-mais`. Até 8 linhas; além disso, "… mais 14 linhas · ctrl+o".
+  - `terminal` mostra as últimas 5 linhas da saída só enquanto roda ou se falhou; ao terminar bem, recolhe para uma linha.
+  - `print` mostra URL e tamanho (`390×844`) e, ao terminar, o peso do arquivo. Não há miniatura.
+  - **Ctrl+O** expande ou recolhe todos os cartões da conversa (saída inteira, diff inteiro, caminho do arquivo do print).
+
+## 7. Threads
+
+### 7.1 Mosaico (tela C2) — Ctrl+T ou `/threads`
+
+Substitui o miolo. Linha de título: `Mosaico  6 de 10 em serviço · 2 na fila` e, à direita, as teclas de navegação. Abaixo, uma grade de cartões, 3 por linha (2 por linha com menos de 100 colunas, 1 com menos de 70), com 1 linha em branco entre fileiras.
+
+Cada cartão tem 3 linhas:
+
+```
+ [1] rotas-api                 2m14
+ ◉ terminal · go test ./api/...
+ ▂▃▅▆▇▇▆▇▅▆▇▇              412 MB
+```
+
+| Estado | Fundo | Etiqueta do número | Linha 2 | Linha 3 |
+|---|---|---|---|---|
+| rodando | `s1` | neutra (`s3`) | `◉` ceu + ferramenta atual · alvo | gráfico de atividade (folha) e memória usada |
+| escolhido | `s3` | ouro | igual | igual, com `apagado-s3` |
+| na fila | `fila` | apagada; `na fila` em ouro no lugar do tempo | `◇ esperando memória` ou `◇ esperando vaga` | quanto falta, ou "entra depois da 7" |
+| concluída | `s1` | folha | `✓ concluída` | resumo de uma linha |
+| caiu | `s1` | coral | `✗ caiu · motivo curto` | `r tenta de novo · as outras seguem` |
+
+Depois das threads, dois cartões fixos: **memória** (barra do uso contra o teto, em ouro quando passa de 80%) e **host** (contagem por estado).
+
+O gráfico de atividade são os últimos 12 intervalos de 5 s, com a altura pelo volume de saída da thread.
+
+O host continua disponível: o campo fica na tela e uma linha com a etiqueta ` mister ` mostra a última fala dele.
+
+**Espiar (Espaço):** abre sobre o mosaico um bloco `s3` com as últimas 10 linhas da thread escolhida; Espaço de novo ou Esc fecha.
+
+### 7.2 Thread aberta (tela C4) — Enter no cartão ou Alt+número
+
+- Barra: `threads › [1] rotas-api`; à direita tempo, memória e a worktree.
+- Primeiro bloco (`s2`): etiqueta ` host pediu ` e a tarefa que o host passou.
+- Depois, a conversa da própria thread com as mesmas peças da seção 6; a etiqueta de quem fala é ` thread 1 ` (ceu).
+- Acima do campo, a **faixa de threads**: uma etiqueta por thread (`2 ◉`, `7 ◇`, `9 ✓`, `10 ✗`), a aberta em ouro com o nome. ← → troca para a vizinha.
+- O campo continua falando com o host; o texto de ajuda diz isso. Só o host fala com as threads. Para interromper uma thread, a tecla é `x`.
+
+### 7.3 Avisos
+
+Quando uma thread termina, cai ou sai da fila e o usuário está em outra tela, mostrar por 5 s uma linha no lugar da linha de trabalho: ` ✓ docs-readme terminou · alt+9 abre `. Sem janela flutuante.
+
+## 8. Gaveta de comandos (tela C3) — `/` no começo da linha
+
+Bloco `s3` que sobe logo acima do campo, sem cobrir a barra.
+
+1. Título `Gaveta de comandos` em ouro; à direita a contagem.
+2. Linha `recentes` com os 3 últimos comandos usados, como etiquetas.
+3. Todos os comandos em 2 colunas (1 coluna com menos de 100 colunas): nome em negrito (13 colunas), descrição em `apagado-s3`, atalho à direita quando existe.
+4. O item escolhido fica com fundo ouro e texto `chao`.
+
+Digitar filtra por aproximação (as letras na ordem, não precisa ser o começo) e reordena pelos melhores. Setas escolhem, Tab completa o nome no campo, Enter executa, Esc fecha e mantém o que foi digitado.
+
+Comandos:
+
+| Comando | O que faz | Atalho |
+|---|---|---|
+| `/threads` | abre o mosaico | Ctrl+T |
+| `/fila` | abre o mosaico já com o foco na primeira da fila | |
+| `/parar` | para tudo; `/parar 3` para só a thread 3 | Esc |
+| `/print` | tira print de uma URL: `/print localhost:5173 390x844` | |
+| `/memoria` | abre a tela de memória | |
+| `/lembrar` | grava uma memória: `/lembrar texto` | `#` |
+| `/papel` | lista e troca papéis (host, thread, outros) | |
+| `/compactar` | resume a conversa e libera contexto | |
+| `/limpar` | começa conversa nova | |
+| `/retomar` | lista de conversas anteriores | |
+| `/modelo` | modelo do host e das threads | |
+| `/custo` | tokens, cache e gasto da sessão | |
+| `/tema` | troca o tema (por ora só Mata) | |
+| `/config` | ajustes | |
+| `/ajuda` | tela de ajuda | `?` |
+| `/sair` | fecha o Mister | Ctrl+D |
+
+Aceitar nomes sem acento e com acento (`/memoria` e `/memória`).
+
+## 9. Memória (tela C5) — `/memoria`
+
+- Barra: `memória`; à direita `128 memórias · 14 deste projeto`.
+- Campo de busca (`s2`) no topo, já com o foco. À direita: `busca por significado · 5 resultados`. A busca usa o embedding que o Mister já tem.
+- Filtros como etiquetas: `todas`, `deste projeto`, `usadas nesta conversa`, `gravadas hoje`. Tab troca.
+- Esquerda: lista (`s1`), 2 linhas por memória: o texto e a afinidade (só quando há busca); embaixo, em apagado, data, quem gravou (`você gravou com #` ou `o Mister gravou`) e quantas vezes foi usada. A escolhida fica em `s3`.
+- Direita (46 colunas, `s2`): a memória inteira, quando e onde foi gravada, por quem, uso, e as teclas `e editar · d apagar · enter usar agora`.
+- Com menos de 100 colunas, o painel da direita vai para baixo da lista.
+- Apagar pede confirmação na própria linha: `apagar esta memória? s / n`.
+- Uma "memória" nesta tela é uma nota (um arquivo `.md` por assunto, como o Mister já guarda). Os dados de data, projeto, autor e uso vêm dos campos novos da seção 15.1. Nota antiga sem esses campos mostra só a data da última alteração do arquivo e esconde o resto.
+
+## 10. Ajuda (tela C6) e início (tela C7)
+
+**Ajuda** (`?` com o campo vazio, ou `/ajuda`): dois blocos `s1` lado a lado com a tabela da seção 11, agrupada em Conversa, No começo da linha, Threads, Memória e Modo. `?` ou Esc fecha.
+
+**Início** (ao abrir, antes da primeira mensagem):
+
+1. bloco `s1` de até 8 linhas com a arte ASCII já existente do comando `mister demo`, centralizada;
+2. linha centralizada `Mister está pronto em ~/dev/painel` e, abaixo, em apagado, memórias, vagas livres e teto de memória;
+3. dois blocos lado a lado: "Para começar" (`/`, `@`, `#`, Ctrl+T, `?`) e "Conversas recentes" (as 3 últimas, a primeira escolhida).
+
+Some na primeira mensagem enviada.
+
+## 11. Teclas
+
+| Tecla | Onde | O que faz |
+|---|---|---|
+| Enter | campo | envia |
+| Shift+Enter, Ctrl+J | campo | nova linha. Shift+Enter só funciona em terminais com o protocolo de teclado do Kitty; Ctrl+J funciona em todos. Aceitar também `\` + Enter |
+| Esc | host trabalhando | para o host. Mostra por 2 s "esc de novo para parar as N threads" |
+| Esc (de novo, em até 2 s) | threads rodando | para todas as threads |
+| Esc Esc | tudo parado, campo vazio | volta à mensagem anterior para editar |
+| Esc | gaveta, mosaico, memória, ajuda, espiada | fecha e volta |
+| ↑ ↓ | campo | histórico do que foi escrito (quando o cursor está na primeira ou última linha) |
+| Ctrl+R | campo | busca no histórico |
+| PgUp PgDn | conversa | rola. Ao rolar para cima, o streaming para de puxar a tela para o fim; End volta ao fim |
+| Ctrl+O | conversa | expande ou recolhe os cartões de ferramentas |
+| Ctrl+L | qualquer | redesenha a tela |
+| Ctrl+C | campo | limpa o campo; de novo em até 2 s, sai |
+| Ctrl+D | campo vazio | sai |
+| Shift+Tab | campo | modo: permissão ↔ automático |
+| `/` `@` `#` `!` | começo da linha | comandos, arquivo, gravar memória, comando de terminal || `?` | campo vazio | ajuda |
+| Ctrl+T | qualquer | abre ou fecha o mosaico |
+| ← ↑ ↓ → | mosaico | anda entre os cartões |
+| Espaço | mosaico | espia a saída |
+| Enter | mosaico | abre a thread |
+| Alt+1 … Alt+0 | qualquer | abre a thread 1 a 10 |
+| ← → | thread aberta | thread vizinha |
+| x | mosaico, thread aberta | para essa thread |
+| X | mosaico | para todas; pede `s / n` |
+| r | mosaico, thread aberta | tenta de novo a que caiu |
+| e, d, Ctrl+N | memória | editar, apagar, nova |
+| Tab | memória | troca o filtro |
+
+Regra do Esc: ele sempre age sobre o que está na frente. Com uma tela ou gaveta aberta, fecha. Sem nada aberto e com trabalho rodando, para. Nunca faz as duas coisas no mesmo toque.
+
+No mosaico, na thread aberta e na memória, as letras soltas (x, X, r, e, d), o Espaço e as setas só comandam a tela quando o campo está vazio; com texto no campo, vão para o texto e movem o cursor. No mosaico, ↑ ↓ andam entre cartões em vez de abrir o histórico.
+
+## 12. Bubble Tea, Lip Gloss e Bubbles
+
+Confirmado nos anúncios da v2:
+
+- caminhos de importação: `charm.land/bubbletea/v2`, `charm.land/lipgloss/v2`, `charm.land/bubbles/v2`;
+- `View()` devolve `tea.View`; tela cheia, mouse, título da janela, cor de fundo e cursor são campos dela (`AltScreen`, `MouseMode`, `WindowTitle`, `BackgroundColor`, `Cursor`);
+- teclado: `tea.KeyPressMsg`, comparar com `msg.String()` (`"shift+enter"`, `"ctrl+t"`, `"alt+1"`); pedir os recursos estendidos por `KeyboardEnhancements` e tratar a falta deles sem erro;
+- colagem: `tea.PasteMsg`; área de transferência: `tea.SetClipboard`;
+- atualização sincronizada da tela já vem ligada; rebaixamento de cores é automático.
+
+Conferido na implementação (bubbletea v2.2.0): o campo de texto, o markdown e as camadas foram feitos no próprio pacote, sem Bubbles, Glamour nem Lip Gloss (seção 16).
+
+Organização sugerida: um modelo raiz com barra, campo e rodapé, e um miolo que é uma destas telas: `inicio`, `conversa`, `mosaico`, `thread`, `memoria`, `ajuda`. A gaveta e a espiada são sobreposições do miolo. Todas as cores e glifos num único pacote de tema, sem hex espalhado pelo código. A interface só lê o estado do agente por mensagens (`tea.Msg`) vindas das goroutines; nunca bloquear o `Update`.
+
+## 13. Ordem de implementação sugerida
+
+1. Tema (cores, glifos, blocos com meia linha) e esqueleto: barra, campo, rodapé.
+2. Conversa: mensagem do usuário, resposta com markdown em streaming, Esc para parar.
+3. Cartões de ferramentas e Ctrl+O.
+4. Gaveta de comandos com filtro.
+5. Mosaico, thread aberta, faixa de threads e avisos.
+6. Linhas de memória na conversa e tela de memória.
+7. Ajuda e início.
+8. Larguras menores, `NO_COLOR`, terminal pequeno.
+
+## 14. Decisões do dono
+
+- **Aprovado:** o campo fala só com o host, e só o host fala com as threads. Para interromper uma thread, `x`.
+- **Aprovado:** a memória passa a guardar data, projeto, autor e uso (seção 15.1).
+- **Aprovado:** comandos em português.
+- **Aprovado:** Shift+Tab alterna entre modo permissão e modo automático. Não há modo plano.
+- **Aprovado:** no modo automático, quem barra as ações destrutivas ou irreversíveis é uma lista de regras fixas. Quando uma regra pega, o Mister pede permissão e Enter aprova (seção 15.2).
+- **Aprovado:** o cartão de pedido de permissão todo no verde claro (`folha`), sem amarelo (tela C8, seção 15.2).
+- **Aprovado:** o Mister abre no modo automático; no modo permissão pede antes de escrever arquivo ou rodar comando; a primeira lista de regras é rascunho do Claude, para revisar no branch.
+
+## 15. Mudanças no agente que esta interface pede
+
+### 15.1 Dados das memórias
+
+Cada nota ganha um cabeçalho no topo do arquivo:
+
+```
+---
+criada: 2026-12-06T00:11:00-03:00
+atualizada: 2026-12-06T00:11:00-03:00
+projetos: [/home/matheus/dev/painel]
+autores: [mister, voce]
+---
+```
+
+- `projetos` e `autores` são listas, porque uma nota recebe acréscimos de vários projetos e de você ou do Mister. `voce` quando a nota veio do `#` ou do `/lembrar`; `mister` quando veio de `anotar_memoria`.
+- O cabeçalho sai do texto antes de calcular o embedding (antes de `Chunk`), para não poluir a busca.
+- O uso **não** vai na nota: gravar na nota muda a data de alteração e faria o índice recalcular o embedding a cada uso. Fica num arquivo à parte, `~/.mister/uso-memoria.json`, com `usos` e `ultimo_uso` por nota. Conta como uso a nota entrar por `Recall` ou ser lida por `buscar_memoria`.
+- "Usadas nesta conversa" vem da sessão: a sessão guarda a lista das notas que entraram nela.
+- Notas antigas sem cabeçalho: `criada` e `atualizada` saem da data do arquivo; `projetos` e `autores` ficam vazios até o próximo acréscimo.
+- `buscar_memoria` ganha filtros opcionais `projeto` e `desde`, para o próprio agente achar as notas com facilidade.
+- O atalho `#` e o `/lembrar` ainda não existem na linha de comando atual e entram junto com esta interface.
+- O `/memory` atual (agentes, RAM, fila) deixa de existir: isso passa para o Mosaico e o `/fila`; `/memoria` vira a tela de notas.
+
+### 15.2 Modos permissão e automático
+
+- **Modo permissão:** antes de uma ação arriscada, o Mister pergunta e você aprova ou nega.
+- **Modo automático:** roda sem perguntar, exceto o que bate numa lista de regras fixas de ações destrutivas ou irreversíveis. Nesse caso a ação para e o Mister mostra o cartão de pedido de permissão; Enter aprova e a ação roda, Esc nega.
+- A lista de regras ainda vai ser escrita. A checagem fica no `Authorizer`, por onde toda chamada de ferramenta já passa.
+- Pedido vindo de uma thread: o cartão aparece na conversa do host com a etiqueta da thread, e só ela espera; as outras seguem.
+- **Cartão (tela C8):** sobe logo acima do campo, como a gaveta. Um bloco `folha` só, com texto `chao`, sem amarelo. Linha 1: etiqueta ` pedido de permissão ` (folha sobre chao), a regra que pegou e, à direita, quem pediu (`host` ou `thread 3`) e a posição na fila (`1 de 2`). Depois: o que vai rodar, com o comando numa faixa `chao` com texto folha; o motivo em uma linha; o próximo pedido da fila, se houver; e as teclas `enter` aprova e roda, `esc` nega, `ctrl+o` mostra o comando inteiro.
+- Enquanto o cartão está aberto, a linha de trabalho mostra `◇ parado esperando permissão · 12 s · as outras threads seguem`, e a ferramenta no cartão de ferramentas aparece como ` ◇ terminal ` com `esperando você` em ouro.
+- O Enter só aprova com o campo vazio. Com texto no campo, o Enter envia a mensagem e o pedido continua esperando; o rodapé avisa isso.
+- Vários pedidos ao mesmo tempo formam uma fila e aparecem um por vez.
+
+## 16. Decisões tomadas na implementação
+
+Tomadas no branch `interface`, sem o dono por perto. Cada uma é fácil de rever.
+
+**Código**
+
+- A interface fica em `internal/tui`. Depende só de `charm.land/bubbletea/v2` e `github.com/charmbracelet/x/ansi`. O pacote escreve os códigos de cor ele mesmo (`render.go`): os estilos aninhados da Lip Gloss apagam o fundo do bloco de fora, e blocos são tudo o que a Mata tem. O rebaixamento para 256/16 cores continua com o Bubble Tea.
+- Campo de texto próprio (`editor.go`), não o textarea do Bubbles: o do Bubbles usa Ctrl+T e outras teclas da tela e desenha o próprio fundo.
+- Markdown próprio (`markdown.go`), não o Glamour: cores da paleta e bloco de código aberto durante o streaming.
+- No máximo 30 quadros por segundo (`tea.WithFPS(30)`).
+- O comando `chat` usa a tela cheia quando entrada e saída são terminal. Com pipe, ou com `MISTER_LINHA=1`, segue o chat de linha de antes.
+- `/limpar` e `/retomar` fecham a tela e o `chat` abre de novo com a sessão nova ou a escolhida.
+
+**Tela**
+
+- Barra com meia linha só embaixo (2 linhas), para sobrar altura em 80×24.
+- A linha "lembrou" mostra a data em que a nota foi gravada, sem afinidade: o gancho novo do agente (`OnRecall`) entrega só os nomes. Lembrança de conversa anterior aparece como "conversa anterior".
+- Terminal: a ferramenta não manda saída parcial, então o cartão mostra o tempo correndo; se falhar, as últimas 5 linhas.
+- Print: URL e tamanho; ao terminar, quantos prints e o tempo. O peso do arquivo não chega à interface.
+- Diff: o número da linha vem do arquivo lido depois da edição; se o trecho não for achado, a linha fica sem número.
+- Mosaico: a "memória" de cada thread é o tamanho do histórico dela; o gráfico soma texto e chamadas de ferramenta a cada 5 s. O cartão de memória mostra heap + pilhas do processo contra o teto (`SetMemoryLimit`).
+- Thread aberta: mostra o que a interface viu desde que abriu, com a tarefa no primeiro bloco. A faixa de threads fica fixa acima do campo.
+- `NO_COLOR`: sem nenhum código de cor, etiquetas entre colchetes e meias linhas trocadas por espaço.
+
+**Comandos**
+
+- `/print url tamanho` pede o print ao host, que usa a ferramenta dele.
+- `/compactar` só explica: a compactação já é automática, e forçar de fora pediria mexer no laço do agente.
+- `/papel` e `/modelo` informam; trocar pede abrir com `--agente` ou `--modelo`.
+- `/custo` mostra tokens e cache, sem dinheiro: o preço muda com o modelo e o provedor.
+- `#` e `/lembrar` gravam com autor "você"; o título é feito das 6 primeiras palavras.
+- `!comando` roda `bash -c` na pasta do projeto por até 2 minutos, sem passar pelas regras (quem digitou é o usuário). A saída vai ao host junto com a próxima mensagem.
+- Ctrl+C limpa o campo e, de novo em 2 s, sai, mesmo com o host trabalhando. Parar o host é com Esc.
+
+**Memória**
+
+- Digitar na tela de memória filtra pelo texto; Enter faz a busca por significado (o embedding é local e lento para rodar a cada tecla).
+- Enter numa nota coloca a nota no campo, para usar na próxima mensagem. `e` edita no campo de baixo e Enter salva como sua; Ctrl+N abre o campo com `#`.
+- Cabeçalho das notas com listas em JSON (`["/home/m/dev/painel"]`); listas escritas à mão (`[a, b]`) também são lidas.
+
+**Permissão**
+
+- O modo começa no automático. A lista de regras está em `internal/permission/rules.go` e erra para o lado de perguntar: apagar dentro da pasta de trabalho é livre, `/tmp` é livre para redirecionar saída, `pkill` por nome pergunta.
+- Um pedido por vez na tela; os outros esperam, e o cartão mostra "1 de N".
+- O chat de linha não tem como perguntar: nele, o que uma regra pega é recusado e o agente é avisado para mostrar o comando ao usuário.
+
+**Ambiente**
+
+- O ambiente onde isso foi feito não alcança o proxy de módulos do Go. O `go.sum` das dependências novas saiu de um `go mod tidy` num workflow temporário, que foi apagado no commit seguinte. O CI do repositório (gofmt, vet, testes com race) passa no branch.

@@ -12,7 +12,8 @@ import (
 func Run(ctx context.Context, opts Options) (Result, error) {
 	plain = os.Getenv("NO_COLOR") != ""
 	m := newModel(ctx, opts)
-	p := tea.NewProgram(m, tea.WithContext(ctx))
+	// At most 30 frames a second, however fast the text streams in.
+	p := tea.NewProgram(m, tea.WithContext(ctx), tea.WithFPS(30))
 	if opts.Gate != nil && opts.Bridge != nil {
 		opts.Gate.SetAsker(opts.Bridge.Asker())
 		defer opts.Gate.SetAsker(nil)
