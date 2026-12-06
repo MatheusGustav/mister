@@ -508,20 +508,12 @@ func (m *Model) viewStart(height int) []string {
 		return line(w, style{bg: palette.chao}, append([]seg{sg(strings.Repeat(" ", max((w-sw)/2, 0)), style{})}, segs...)...)
 	}
 	out = append(out, center(sg("Mister está pronto em ", style{}), sg(homeShort(m.opts.Project), bold(palette.ouro))))
-	used, limit := memoryUse()
-	notes := 0
-	if m.opts.Memory != nil {
-		if list, err := m.opts.Memory.List(); err == nil {
-			notes = len(list)
-		}
-	}
 	free := m.opts.Runtime.MaxThreads() - m.runningThreads()
 	ceiling := "sem teto de memória"
-	if limit > 0 {
-		ceiling = "teto de memória " + formatBytes(limit)
+	if m.memLimit > 0 {
+		ceiling = "teto de memória " + formatBytes(m.memLimit)
 	}
-	_ = used
-	out = append(out, center(dim(fmt.Sprintf("%d memórias · %d vagas livres · %s", notes, free, ceiling))))
+	out = append(out, center(dim(fmt.Sprintf("%d memórias · %d vagas livres · %s", m.noteCount, free, ceiling))))
 	out = append(out, blank(w))
 
 	colW := (w - 4 - 2) / 2
@@ -534,20 +526,8 @@ func (m *Model) viewStart(height int) []string {
 		{left: []seg{key("?"), dim("  todas as teclas")}},
 	}
 	recent := []row{{left: []seg{sg("Conversas recentes", bold(palette.ouro))}, right: []seg{key("/retomar")}}}
-	if m.opts.Sessions != nil {
-		if sessions, err := m.opts.Sessions(); err == nil {
-			n := 0
-			for _, s := range sessions {
-				if s.ID == m.opts.SessionID {
-					continue
-				}
-				recent = append(recent, row{left: []seg{sg(s.ID, style{})}, right: []seg{dim(s.Updated.Local().Format("02/01 15:04"))}})
-				n++
-				if n == 3 {
-					break
-				}
-			}
-		}
+	for _, r := range m.recent {
+		recent = append(recent, row{left: []seg{sg(r.ID, style{})}, right: []seg{dim(r.Updated.Local().Format("02/01 15:04"))}})
 	}
 	for len(recent) < len(start) {
 		recent = append(recent, row{})

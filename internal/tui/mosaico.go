@@ -454,7 +454,7 @@ func (m *Model) viewPeek(w int) []string {
 }
 
 func (m *Model) memoryCard(width int) []string {
-	used, limit := memoryUse()
+	used, limit := m.memUsed, m.memLimit
 	bar := 20
 	filled := 0
 	color := palette.folha

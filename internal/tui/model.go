@@ -103,12 +103,20 @@ type Model struct {
 
 	threads  []agent.ThreadInfo
 	activity map[string]*activity
+	// listThreads reads the threads of the runtime; tests swap it.
+	listThreads func() []agent.ThreadInfo
 
 	// shellNotes are the ! commands run since the last message, handed to
 	// the host with the next one.
 	shellNotes []string
 	lastSent   string
 	quitting   bool
+
+	// Read on the tick, not on every frame: they cost a pause of the
+	// runtime, a read of every note and of every session file.
+	memUsed, memLimit uint64
+	noteCount         int
+	recent            []agent.SessionMeta
 }
 
 type activity struct {
@@ -126,7 +134,21 @@ func newModel(ctx context.Context, opts Options) *Model {
 	}
 	m.started = opts.Resumed
 	m.mem.search = newEditor()
+	if opts.Runtime != nil {
+		m.listThreads = opts.Runtime.Threads
+	}
 	m.refreshThreads()
+	m.memUsed, m.memLimit = memoryUse()
+	m.countNotes()
+	if opts.Sessions != nil {
+		if sessions, err := opts.Sessions(); err == nil {
+			for _, s := range sessions {
+				if s.ID != opts.SessionID && len(m.recent) < 3 {
+					m.recent = append(m.recent, s)
+				}
+			}
+		}
+	}
 	return m
 }
 
@@ -156,6 +178,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.tick++
 		if m.tick%2 == 0 {
 			m.refreshThreads()
+			m.memUsed, m.memLimit = memoryUse()
 		}
 		if m.tick%10 == 0 {
 			m.shiftActivity()
@@ -247,10 +270,10 @@ func (m *Model) rootOf(id string) string {
 }
 
 func (m *Model) refreshThreads() {
-	if m.opts.Runtime == nil {
+	if m.listThreads == nil {
 		return
 	}
-	m.threads = m.opts.Runtime.Threads()
+	m.threads = m.listThreads()
 	for _, t := range m.threads {
 		c := m.conv(t.ID)
 		if len(c.entries) == 0 && t.Task != "" {
@@ -287,6 +310,11 @@ func (m *Model) setFlash(text string, d time.Duration) {
 
 // notice handles what the agents report: a thread that ends, a question.
 func (m *Model) notice(id, text string) {
+	if id != agent.HostID && strings.Contains(text, "pergunta ao host") {
+		m.refreshThreads()
+		m.setFlash(gMemory+" "+id+" parou com uma pergunta ao host", 5*time.Second)
+		return
+	}
 	if id != agent.HostID && strings.HasPrefix(text, "thread ") {
 		m.refreshThreads()
 		n := 0
@@ -311,11 +339,6 @@ func (m *Model) notice(id, text string) {
 			m.setFlash(fmt.Sprintf("%s %s %s%s", glyph, id, status, hint), 5*time.Second)
 		}
 		m.conv(id).endText()
-		return
-	}
-	if id != agent.HostID && strings.Contains(text, "pergunta ao host") {
-		m.refreshThreads()
-		m.setFlash(gMemory+" "+id+" parou com uma pergunta ao host", 5*time.Second)
 		return
 	}
 	m.conv(id).add(&entry{kind: eNotice, at: time.Now(), text: text})
@@ -444,6 +467,16 @@ func (m *Model) remember(text string) {
 	}
 	m.conv(agent.HostID).add(&entry{kind: eSaved, at: time.Now(), text: text})
 	m.setFlash(gSaved+" gravado na nota "+name, 3*time.Second)
+	m.countNotes()
+}
+
+func (m *Model) countNotes() {
+	if m.opts.Memory == nil {
+		return
+	}
+	if list, err := m.opts.Memory.List(); err == nil {
+		m.noteCount = len(list)
+	}
 }
 
 // noteTitleFrom makes a title of the first words of a fact.

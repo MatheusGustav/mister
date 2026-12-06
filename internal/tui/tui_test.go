@@ -428,3 +428,51 @@ func TestPlain(t *testing.T) {
 		t.Errorf("etiquetas entre colchetes:\n%s", got)
 	}
 }
+
+func TestMosaicAndThread(t *testing.T) {
+	m := testModel(t)
+	now := time.Now()
+	threads := []agent.ThreadInfo{
+		{Number: 1, ID: "rotas-api", Status: agent.StatusRunning, Task: "testes da api", Since: now.Add(-134 * time.Second), Stats: agent.Stats{HistoryBytes: 412 << 20}},
+		{Number: 2, ID: "form-cadastro", Status: agent.StatusWaiting, Question: "o botão fica verde?", Since: now.Add(-time.Minute)},
+		{Number: 3, ID: "refatorar-auth", Status: agent.StatusQueued, Report: "esperando memória: faltam cerca de 300 MB"},
+		{Number: 4, ID: "docs-readme", Status: agent.StatusDone, Report: "README.md e mais 2 arquivos", Since: now.Add(-200 * time.Second), Finished: now},
+		{Number: 5, ID: "lint-fix", Status: agent.StatusFailed, Report: "o thread falhou: índice fora do limite", Since: now.Add(-8 * time.Second), Finished: now},
+	}
+	m.listThreads = func() []agent.ThreadInfo { return threads }
+	m.refreshThreads()
+	m.Update(toolCallMsg{agent: "rotas-api", call: tool.Call{Name: "rodar_comando", Input: json.RawMessage(`{"comando":"go test ./api/..."}`)}, at: now})
+	m.conv("rotas-api").add(&entry{kind: eTask, at: now, text: "testes da api"})
+	m.Update(textMsg{agent: "docs-readme", delta: "Escrevi o README."})
+	m.notice("docs-readme", "thread terminou")
+	if !strings.Contains(m.flash, "docs-readme terminou") || !strings.Contains(m.flash, "alt+4") {
+		t.Errorf("aviso de thread: %q", m.flash)
+	}
+	m.notice("form-cadastro", "thread parou com uma pergunta ao host")
+	if !strings.Contains(m.flash, "pergunta") {
+		t.Errorf("aviso de pergunta: %q", m.flash)
+	}
+
+	m.screen = scrMosaico
+	for _, size := range [][2]int{{80, 24}, {99, 40}, {120, 40}, {200, 50}} {
+		m.w, m.h = size[0], size[1]
+		got := checkScreen(t, m, "mosaico")
+		for _, want := range []string{"rotas-api", "go test ./api/...", "na fila", "esperando memória", "concluída", "caiu · índice fora do limite"} {
+			if size[1] >= 40 && !strings.Contains(got, want) {
+				t.Errorf("faltou %q no mosaico %v:\n%s", want, size, got)
+			}
+		}
+	}
+	m.peek = true
+	m.w, m.h = 120, 50
+	checkScreen(t, m, "espiada")
+	m.peek = false
+
+	m.screen, m.threadID = scrThread, "rotas-api"
+	got := checkScreen(t, m, "thread aberta")
+	for _, want := range []string{"threads › [1] rotas-api", "host pediu", "testes da api", "terminal", "1 " + gWorking + " rotas-api", "o host repassa"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("faltou %q na thread:\n%s", want, got)
+		}
+	}
+}
