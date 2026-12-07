@@ -263,6 +263,8 @@ func (m *Model) viewFooter() string {
 		}
 	case m.drawer.open && (m.drawer.kind == drawerModels || m.drawer.kind == drawerEfforts):
 		hints = []hint{{"↑↓", "escolher"}, {"enter", "troca"}, {"esc", "fecha"}}
+	case m.drawer.open && m.drawer.kind == drawerConfig:
+		hints = []hint{{"↑↓", "escolher"}, {"enter", "grava"}, {"esc", "fecha"}}
 	case m.drawer.open:
 		hints = []hint{{"↑↓", "escolher"}, {"tab", "completar"}, {"enter", "executar"}, {"esc", "fecha"}}
 	case m.screen == scrThread:
@@ -444,6 +446,8 @@ func (m *Model) viewDrawer() []string {
 		model, _ := m.opts.Runtime.HostModel()
 		rows = append(rows, row{left: []seg{sg("Esforço do host", bold(palette.ouro))}, right: []seg{sg(model+" · enter troca", fg(palette.apagadoS3))}})
 		rows = append(rows, m.drawerItems(w)...)
+	case drawerConfig:
+		rows = append(rows, m.configRows(w)...)
 	}
 	if len(d.items) == 0 {
 		rows = append(rows, row{left: []seg{sg("nada com esse nome", fg(palette.apagadoS3))}})

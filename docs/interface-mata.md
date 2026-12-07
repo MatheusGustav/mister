@@ -179,7 +179,7 @@ Comandos:
 | `/esforco` | lista os níveis de esforço que o modelo do host aceita, com o atual marcado `em uso`; Enter troca | |
 | `/custo` | tokens, cache e gasto da sessão | |
 | `/tema` | troca o tema (por ora só Mata) | |
-| `/config` | ajustes | |
+| `/config` | pesquisa web: `nativa da API` ou `Exa`, com a gravada marcada `atual`; Enter grava `pesquisa_web` no `config.json` (vale na próxima abertura). Mostra onde fica o arquivo, para os outros ajustes | |
 | `/ajuda` | tela de ajuda | `?` |
 | `/sair` | fecha o Mister | Ctrl+D |
 
@@ -399,6 +399,7 @@ Tomadas no branch `interface`, sem o dono por perto. Cada uma é fácil de rever
 - `/modelo` pergunta ao provedor, fora do laço da tela, os modelos que a chave alcança (flash `consultando os modelos…`). Entram os ativos e os descontinuados, estes com `(descontinuado)` na descrição; os aposentados ficam de fora. A gaveta mostra o id do modelo e o nome, com o do host marcado `em uso` e já escolhido. Enter troca o modelo do host a partir do próximo pedido ao provedor, mesmo no meio de um turno, e o host recebe na mensagem seguinte o aviso `o usuário trocou o seu modelo para X (esforço Y)`. As threads continuam com o modelo que o host escolhe ao delegar. Se a consulta falha (sem rede, chave inválida), um flash diz o erro e que o host continua com o modelo atual. Provedor que não lista os modelos: o `/modelo` mostra o modelo do host e manda abrir com `--modelo`.
 - `/esforco` (ou `/esforço`) lista só os níveis que o modelo do host aceita, segundo a última lista do `/modelo` (o primeiro `/esforco` da sessão consulta o provedor). Modelo sem nível de esforço: um flash diz isso. Se o modelo escolhido no `/modelo` não aceita o esforço atual, o esforço volta ao do papel do host, ou ao padrão do modelo quando o novo também não aceita esse, e um flash avisa.
 - O modelo e o esforço escolhidos ficam gravados só na sessão aberta e voltam quando ela é retomada; `--modelo` na retomada vence o gravado. Sessão nova usa o padrão da configuração.
+- `/config` abre a gaveta "Pesquisa web" com `nativa da API` (grava `"auto"`) e `Exa` (grava `"exa"`), a que está no `config.json` marcada `atual` e já escolhida; sem arquivo ou sem a chave, vale `auto`. Enter grava só a chave `pesquisa_web`: as outras chaves ficam como estão, na mesma ordem, e o arquivo ausente nasce só com ela. A troca é atômica (arquivo temporário e rename). Um flash avisa que vale na próxima vez que o Mister abrir; a sessão aberta não muda. Provedor sem pesquisa nativa: a gaveta diz isso, e a escolha continua gravável. `config.json` com JSON inválido: a gaveta não abre (ou a gravação é recusada) e um flash mostra o erro. A última linha da gaveta diz onde fica o arquivo, para os outros ajustes.
 - `/custo` mostra tokens e cache, sem dinheiro: o preço muda com o modelo e o provedor.
 - `#` e `/lembrar` gravam com autor "você"; o título é feito das 6 primeiras palavras.
 - `!comando` roda `bash -c` na pasta do projeto por até 2 minutos, do mesmo jeito que o terminal do agente (o tempo esgotado derruba também os processos filhos, e a saída tem teto), sem passar pelas regras (quem digitou é o usuário). A saída vai ao host junto com a próxima mensagem.

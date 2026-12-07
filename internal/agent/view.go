@@ -56,6 +56,12 @@ func (rt *Runtime) CompactTokens() int { return rt.opts.Config.CompactTokens }
 // MaxThreads is how many threads run at once.
 func (rt *Runtime) MaxThreads() int { return rt.opts.Config.MaxThreads }
 
+// NativeWebSearch says the provider has a web search of its own, which the
+// "auto" setting of pesquisa_web uses.
+func (rt *Runtime) NativeWebSearch() bool {
+	return rt.opts.Provider.Capabilities().NativeWebSearch
+}
+
 // StopThread stops a thread: one running or waiting for an answer is
 // cancelled, one in line leaves the line. It reports false when there was
 // nothing to stop.

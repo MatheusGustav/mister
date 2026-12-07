@@ -225,8 +225,8 @@ func testModelWith(t *testing.T, prov provider.Provider) *Model {
 			}
 			return out
 		},
-		Sessions:   func() ([]agent.SessionMeta, error) { return nil, nil },
-		ConfigFile: "/tmp/config.json",
+		Sessions: func() ([]agent.SessionMeta, error) { return nil, nil },
+		Home:     config.Home{Dir: t.TempDir()},
 	})
 	// The tests never touch the clipboard of the machine.
 	m.copyText = func(string) tea.Cmd { return nil }

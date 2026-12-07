@@ -14,6 +14,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/MatheusGustav/mister/internal/agent"
+	"github.com/MatheusGustav/mister/internal/config"
 	"github.com/MatheusGustav/mister/internal/memory"
 	"github.com/MatheusGustav/mister/internal/permission"
 	"github.com/MatheusGustav/mister/internal/provider"
@@ -38,8 +39,8 @@ type Options struct {
 	Roles []string
 	// Sessions lists the saved sessions of the project, newest first.
 	Sessions func() ([]agent.SessionMeta, error)
-	// ConfigFile is where the settings are, for /config.
-	ConfigFile string
+	// Home holds config.json, which /config shows and writes.
+	Home config.Home
 }
 
 // Result says what the chat does after the interface closes.

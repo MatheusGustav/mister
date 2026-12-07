@@ -343,7 +343,7 @@ func runSession(cmd *cobra.Command, deps Deps, opts chatOptions, screen bool) (t
 				}
 				return mine, err
 			},
-			ConfigFile: home.ConfigFile(),
+			Home: home,
 		})
 	}
 

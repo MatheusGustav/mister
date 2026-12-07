@@ -50,12 +50,13 @@ const (
 	drawerSessions
 	drawerModels
 	drawerEfforts
+	drawerConfig
 )
 
 // picker says the drawer is a list to choose from, opened by a command: what
 // is typed does not filter or close it.
 func (k drawerKind) picker() bool {
-	return k == drawerSessions || k == drawerModels || k == drawerEfforts
+	return k == drawerSessions || k == drawerModels || k == drawerEfforts || k == drawerConfig
 }
 
 // item is a line of the drawer.
@@ -307,6 +308,10 @@ func (m *Model) drawerKey(k string) (bool, tea.Cmd) {
 			d.close()
 			m.pickEffort(it.value)
 			return true, nil
+		case drawerConfig:
+			d.close()
+			m.pickWebSearch(it.value)
+			return true, nil
 		}
 	}
 	return false, nil
@@ -462,7 +467,7 @@ func (m *Model) command(text string) tea.Cmd {
 	case "/tema":
 		info("Por enquanto só há o tema Mata.")
 	case "/config":
-		info("Os ajustes ficam em " + m.opts.ConfigFile + ". Mudanças valem na próxima vez que o Mister abrir.")
+		m.openConfig()
 	case "/ajuda":
 		m.screen = scrAjuda
 	case "/sair":
